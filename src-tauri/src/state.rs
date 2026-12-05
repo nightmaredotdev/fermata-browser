@@ -1,0 +1,172 @@
+//! Browser state. Still runs on one thread, so the state lives in a thread-local cell.
+//! Borrows must stay short and never span a Win32 or WebView2 call, since those can
+//! deliver messages that read the state again.
+
+use crate::customization::{self, CustomizationConfig};
+use std::{cell::RefCell, fs::File, path::PathBuf, rc::Rc, time::Instant};
+use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2Controller};
+
+/// An empty tab: it has no page and no view.
+pub const HOME_URL: &str = "still:home";
+
+#[derive(Clone)]
+pub struct View {
+    pub controller: ICoreWebView2Controller,
+    pub core: ICoreWebView2,
+}
+
+pub enum ViewState {
+    /// Asleep, or an empty tab.
+    None,
+    /// A view is being created; the number tells this request apart from later ones.
+    Pending(u64),
+    Live(View),
+}
+
+pub struct Tab {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub active: bool,
+    pub loading: bool,
+    pub last_active: Instant,
+    /// The tab whose script opened this one as a popup; both stay awake while it is open.
+    pub opener: Option<u64>,
+    /// Downloads in progress; closing the view would cancel them, so it stays awake.
+    pub downloads: u32,
+    pub view: ViewState,
+    /// Whether the live view is currently visible; background views are paused.
+    pub shown: bool,
+}
+
+impl Tab {
+    pub fn new(id: u64, url: String, title: String, active: bool) -> Self {
+        Self {
+            id,
+            title,
+            url,
+            active,
+            loading: false,
+            last_active: Instant::now(),
+            opener: None,
+            downloads: 0,
+            view: ViewState::None,
+            shown: false,
+        }
+    }
+
+    pub fn has_view(&self) -> bool {
+        !matches!(self.view, ViewState::None)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.url == HOME_URL
+    }
+
+    pub fn live_view(&self) -> Option<View> {
+        match &self.view {
+            ViewState::Live(view) => Some(view.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn dto(&self) -> TabDto {
+        TabDto {
+            id: self.id,
+            title: self.title.clone(),
+            url: self.url.clone(),
+            active: self.active,
+            sleeping: !self.has_view() && !self.is_empty(),
+            loading: self.loading,
+        }
+    }
+}
+
+/// What the toolbar shows of a tab.
+#[derive(Debug, Clone)]
+pub struct TabDto {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub active: bool,
+    pub sleeping: bool,
+    pub loading: bool,
+}
+
+pub struct Browser {
+    pub tabs: Vec<Tab>,
+    pub next_id: u64,
+    pub session_dir: PathBuf,
+    pub session_lock: Option<File>,
+    pub config_dir: PathBuf,
+    pub config: CustomizationConfig,
+    pub page_style: Rc<str>,
+    pub shortcut_keys: Vec<(&'static str, (u32, u8))>,
+    /// Addresses of recently closed tabs, newest last, kept only in memory.
+    pub closed: Vec<String>,
+    /// The tab showing a fullscreen element.
+    pub fullscreen: Option<u64>,
+    pub closing: bool,
+}
+
+impl Browser {
+    pub fn new(
+        session_dir: PathBuf,
+        session_lock: File,
+        config_dir: PathBuf,
+        config: CustomizationConfig,
+    ) -> Self {
+        let mut browser = Self {
+            tabs: Vec::new(),
+            next_id: 1,
+            session_dir,
+            session_lock: Some(session_lock),
+            config_dir,
+            config: CustomizationConfig::default(),
+            page_style: Rc::from(""),
+            shortcut_keys: Vec::new(),
+            closed: Vec::new(),
+            fullscreen: None,
+            closing: false,
+        };
+        browser.set_config(config);
+        browser
+    }
+
+    pub fn set_config(&mut self, config: CustomizationConfig) {
+        self.page_style = crate::browser::webpage_style_script(&config).into();
+        self.shortcut_keys = customization::shortcut_keys(&config.shortcuts);
+        self.config = config;
+    }
+
+    pub fn tab(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    pub fn active(&self) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.active)
+    }
+
+    pub fn blocking(&self) -> bool {
+        self.config.privacy.aggressive_ad_tracker_blocking
+    }
+}
+
+thread_local! {
+    static BROWSER: RefCell<Option<Browser>> = const { RefCell::new(None) };
+}
+
+pub fn init(browser: Browser) {
+    BROWSER.with(|cell| *cell.borrow_mut() = Some(browser));
+}
+
+/// Takes the state out at exit, so its WebView2 objects are released in order.
+pub fn take() -> Option<Browser> {
+    BROWSER.with(|cell| cell.borrow_mut().take())
+}
+
+/// Runs `f` on the state. Returns `None` before startup, after exit, or if the state
+/// is already borrowed further up the stack.
+pub fn with<R>(f: impl FnOnce(&mut Browser) -> R) -> Option<R> {
+    BROWSER.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+}

@@ -1,0 +1,61 @@
+# RAM behavior
+
+Low memory use is Still's main design constraint. It cannot shrink the Windows
+WebView2 engine, but it runs the engine only while a page is shown and keeps as few
+page views alive as possible.
+
+## Measured (2026-12-05)
+
+Windows 10, Ryzen 7 3800X, WebView2 158, 1100×720 window. Private memory of Still
+and every process it started, three runs each.
+
+| Situation | Before (Tauri, 1.0.0-beta.2) | Now |
+|---|---|---|
+| Empty tab, idle | 142 MB, 7 processes | **2.1 MB, 1 process**, no CPU |
+| Wikipedia article | 250 MB | 206 MB |
+| YouTube 1080p fullscreen | 756 MB | 750 MB |
+| `still-browser.exe` | 2.46 MB + 0.94 MB installer | 0.54 MB, portable |
+| Threads in Still's own process | 27 | 4 idle |
+
+With software rendering on, a page uses roughly 47–173 MB less, at five to eight
+times the CPU while scrolling or playing video.
+
+## Defaults
+
+- One live content tab (`maxLiveTabs: 1`).
+- Unload inactive tabs after 60 seconds.
+- Unload an inactive tab when Windows reports at least 85% memory load or 1 GB or
+  less available memory.
+- Pause background media and CSS animations before hiding a page that stays live.
+  A page over the live-tab limit is closed directly instead.
+- The WebView2 engine stops three seconds after the last view closes, so an empty
+  tab or a window full of sleeping tabs costs about 2 MB.
+- Timers exist only while there is work: the sleep timer while a live background
+  tab exists, the engine stop timer for three seconds.
+- The toolbar redraws only when something changes; it never polls.
+- With blocking on, ad frames are cancelled before they load, and the request hook
+  is attached only while blocking is on and never sees top-level pages.
+- The cookie-banner script checks each page four times (at load and after 1, 3 and
+  8 seconds) instead of watching every change.
+- No page preloading.
+- No framework, async runtime, extension host, history database, account service,
+  sync worker, telemetry client, recommendation feed or AI runtime.
+- GPU rendering by default; software rendering is a setting.
+
+## Reproducing the measurement
+
+1. Build a measurement build:
+   `cargo build --release --features measure --manifest-path src-tauri/Cargo.toml`.
+2. Launch `src-tauri/target/release/still-browser.exe` and open the page to measure
+   (or leave the empty tab).
+3. Wait at least eight seconds.
+4. Run `powershell -ExecutionPolicy Bypass -File scripts\measure.ps1`. It sums Still
+   and every process it started.
+
+Private committed memory is the most useful process-total figure. Summing each
+process's working set can count shared engine pages more than once. Web pages vary
+greatly, and media-heavy or complex sites use more memory while active.
+
+Compare the same page, engine version, settle time, and measurement type when
+evaluating changes. A raw comparison against a browser with restored tabs,
+extensions, or background services is not meaningful.

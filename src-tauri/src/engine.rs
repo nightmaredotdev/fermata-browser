@@ -1,0 +1,219 @@
+//! The WebView2 engine (browser, GPU, network and renderer processes) runs only while
+//! a tab has a view. It starts when a view is first needed and stops a few seconds
+//! after the last view closes. A new start waits until the previous browser process
+//! has exited, since both would use the same profile folder.
+
+use crate::{state, window};
+use std::cell::RefCell;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2Environment, ICoreWebView2Environment5,
+    ICoreWebView2EnvironmentOptions,
+};
+use webview2_com::{
+    BrowserProcessExitedEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2EnvironmentCompletedHandler,
+};
+use windows::core::{Interface, HSTRING, PCWSTR};
+
+/// The same features wry turned off: Edge's own page UI and SmartScreen lookups.
+const BASE_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+/// How long the engine outlives the last view, so quick tab switches do not restart it.
+const STOP_AFTER_MS: u32 = 3000;
+
+pub type EnvironmentCallback = Box<dyn FnOnce(Result<ICoreWebView2Environment, String>)>;
+
+enum Phase {
+    Off,
+    Starting,
+    Ready(ICoreWebView2Environment),
+    /// No views are left; the environment is only held until its browser process exits.
+    #[allow(dead_code)]
+    Stopping(ICoreWebView2Environment),
+}
+
+struct Engine {
+    phase: Phase,
+    waiting: Vec<EnvironmentCallback>,
+    /// Called once the engine is fully stopped, when Still is closing.
+    on_stopped: Option<Box<dyn FnOnce()>>,
+}
+
+thread_local! {
+    static ENGINE: RefCell<Engine> = const {
+        RefCell::new(Engine { phase: Phase::Off, waiting: Vec::new(), on_stopped: None })
+    };
+}
+
+/// Calls `callback` with the running environment, starting the engine if needed.
+pub fn environment(callback: EnvironmentCallback) {
+    window::kill_timer(window::ENGINE_TIMER);
+    let (ready, needs_start) = ENGINE.with(|engine| {
+        let mut engine = engine.borrow_mut();
+        match &engine.phase {
+            Phase::Ready(environment) => (Some(environment.clone()), false),
+            Phase::Off => {
+                engine.phase = Phase::Starting;
+                (None, true)
+            }
+            Phase::Starting | Phase::Stopping(_) => (None, false),
+        }
+    });
+    match ready {
+        Some(environment) => callback(Ok(environment)),
+        None => {
+            ENGINE.with(|engine| engine.borrow_mut().waiting.push(callback));
+            if needs_start {
+                start();
+            }
+        }
+    }
+}
+
+pub fn is_running() -> bool {
+    ENGINE.with(|engine| !matches!(engine.borrow().phase, Phase::Off))
+}
+
+/// Stops the engine once no view has been needed for a few seconds.
+pub fn release_soon() {
+    if ENGINE.with(|engine| matches!(engine.borrow().phase, Phase::Ready(_))) {
+        window::set_timer(window::ENGINE_TIMER, STOP_AFTER_MS);
+    }
+}
+
+pub fn stop_timer() {
+    window::kill_timer(window::ENGINE_TIMER);
+    if !crate::browser::has_views() {
+        stop_now();
+    }
+}
+
+/// Lets the browser process exit; every view must be closed already.
+pub fn stop_now() {
+    window::kill_timer(window::ENGINE_TIMER);
+    ENGINE.with(|engine| {
+        let mut engine = engine.borrow_mut();
+        // A starting engine is stopped once it is up (see `started`).
+        if let Phase::Ready(environment) = &engine.phase {
+            engine.phase = Phase::Stopping(environment.clone());
+        }
+    });
+}
+
+/// Stops the engine for good and calls `done` once its processes have exited.
+pub fn shutdown(done: Box<dyn FnOnce()>) {
+    ENGINE.with(|engine| {
+        let mut engine = engine.borrow_mut();
+        engine.waiting.clear();
+        engine.on_stopped = Some(done);
+    });
+    stop_now();
+    if !is_running() {
+        finish_shutdown();
+    }
+}
+
+fn finish_shutdown() {
+    if let Some(done) = ENGINE.with(|engine| engine.borrow_mut().on_stopped.take()) {
+        done();
+    }
+}
+
+fn start() {
+    let (folder, software) = state::with(|browser| {
+        (
+            browser.session_dir.clone(),
+            browser.config.performance.software_rendering,
+        )
+    })
+    .unwrap_or_default();
+    let mut arguments = BASE_ARGUMENTS.to_owned();
+    if software {
+        arguments.push_str(" --disable-gpu");
+    }
+    let options = CoreWebView2EnvironmentOptions::default();
+    unsafe {
+        options.set_additional_browser_arguments(arguments);
+        // Crash dumps stay on this PC instead of being uploaded to Microsoft.
+        options.set_is_custom_crash_reporting_enabled(true);
+    }
+    let options: ICoreWebView2EnvironmentOptions = options.into();
+    let handler =
+        CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|result, environment| {
+            started(result.and_then(|()| {
+                environment.ok_or_else(|| {
+                    windows::core::Error::from(windows::Win32::Foundation::E_POINTER)
+                })
+            }));
+            Ok(())
+        }));
+    let folder = HSTRING::from(folder.as_os_str());
+    let result = unsafe {
+        CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler)
+    };
+    if let Err(error) = result {
+        started(Err(error));
+    }
+}
+
+fn started(result: windows::core::Result<ICoreWebView2Environment>) {
+    let result = result.map_err(|error| {
+        format!("Could not start WebView2 ({error}). Is the WebView2 Runtime installed?")
+    });
+    if let Ok(environment) = &result {
+        let _ = watch_exit(environment);
+    }
+    let (waiting, stop) = ENGINE.with(|engine| {
+        let mut engine = engine.borrow_mut();
+        let stop = engine.on_stopped.is_some();
+        engine.phase = match &result {
+            Ok(environment) if stop => Phase::Stopping(environment.clone()),
+            Ok(environment) => Phase::Ready(environment.clone()),
+            Err(_) => Phase::Off,
+        };
+        (std::mem::take(&mut engine.waiting), stop)
+    });
+    if stop && result.is_err() {
+        finish_shutdown();
+    }
+    for callback in waiting {
+        callback(result.clone());
+    }
+    if result.is_ok() && !stop && !crate::browser::has_views() {
+        release_soon();
+    }
+}
+
+fn watch_exit(environment: &ICoreWebView2Environment) -> windows::core::Result<()> {
+    let environment5: ICoreWebView2Environment5 = environment.cast()?;
+    let mut token = 0;
+    unsafe {
+        environment5.add_BrowserProcessExited(
+            &BrowserProcessExitedEventHandler::create(Box::new(|_, _| {
+                exited();
+                Ok(())
+            })),
+            &mut token,
+        )
+    }
+}
+
+/// The browser process exited: after a stop, or because it crashed.
+fn exited() {
+    let (crashed, restart) = ENGINE.with(|engine| {
+        let mut engine = engine.borrow_mut();
+        let crashed = matches!(engine.phase, Phase::Ready(_));
+        engine.phase = Phase::Off;
+        (
+            crashed,
+            !engine.waiting.is_empty() && engine.on_stopped.is_none(),
+        )
+    });
+    if crashed {
+        crate::browser::engine_lost();
+    }
+    if restart {
+        ENGINE.with(|engine| engine.borrow_mut().phase = Phase::Starting);
+        start();
+    }
+    finish_shutdown();
+}
