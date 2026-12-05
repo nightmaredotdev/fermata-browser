@@ -1,0 +1,90 @@
+//! Checks on Still's own source for protections that are easy to lose in a refactor
+//! and that no behaviour test would notice.
+
+const MAIN: &str = include_str!("main.rs");
+const BROWSER: &str = include_str!("browser.rs");
+const PRIVACY: &str = include_str!("privacy.rs");
+const ENGINE: &str = include_str!("engine.rs");
+const TOOLBAR: &str = include_str!("toolbar.rs");
+const WINDOW: &str = include_str!("window.rs");
+
+fn all_sources() -> [(&'static str, &'static str); 6] {
+    [
+        ("main.rs", MAIN),
+        ("browser.rs", BROWSER),
+        ("privacy.rs", PRIVACY),
+        ("engine.rs", ENGINE),
+        ("toolbar.rs", TOOLBAR),
+        ("window.rs", WINDOW),
+    ]
+}
+
+#[test]
+fn pages_get_no_bridge_into_still() {
+    // Split so this file does not match itself.
+    let forbidden = [
+        ["AddHostObject", "ToScript"].concat(),
+        ["PostWebMessage", "AsJson"].concat(),
+        ["PostWebMessage", "AsString"].concat(),
+        ["add_Web", "MessageReceived"].concat(),
+        ["SetVirtualHost", "NameToFolderMapping"].concat(),
+    ];
+    for (name, source) in all_sources() {
+        for api in &forbidden {
+            assert!(!source.contains(api.as_str()), "{name} must not use {api}");
+        }
+    }
+    for setting in [
+        "SetAreHostObjectsAllowed(false)",
+        "SetIsWebMessageEnabled(false)",
+        "SetAreDevToolsEnabled(false)",
+    ] {
+        assert!(PRIVACY.contains(setting), "privacy.rs is missing {setting}");
+    }
+}
+
+#[test]
+fn every_view_is_hardened_before_use() {
+    for policy in [
+        "SetIsPasswordAutosaveEnabled(false)",
+        "SetIsGeneralAutofillEnabled(false)",
+        "TRACKING_PREVENTION_LEVEL_STRICT",
+        "RemoveHeader(&cookie_header)",
+        "add_script(core, CONSENT_SCRIPT)",
+        "COREWEBVIEW2_PERMISSION_STATE_DENY",
+        "browser::shortcut(",
+    ] {
+        assert!(PRIVACY.contains(policy), "privacy.rs is missing {policy}");
+    }
+    assert!(
+        BROWSER.contains("if let Err(error) = privacy::harden("),
+        "a view that could not be hardened must be closed, not shown"
+    );
+}
+
+#[test]
+fn the_engine_keeps_crash_dumps_and_debugging_off() {
+    assert!(ENGINE.contains("set_is_custom_crash_reporting_enabled(true)"));
+    assert!(MAIN.contains("remove_var(\"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS\")"));
+    assert!(MAIN.contains("#[cfg(not(feature = \"measure\"))]"));
+}
+
+#[test]
+fn the_final_tab_cannot_be_closed() {
+    assert!(BROWSER.contains("browser.tabs.len() <= 1"));
+}
+
+#[test]
+fn work_happens_on_the_ui_thread() {
+    // One thread: no spawned threads, no async runtime.
+    for (name, source) in all_sources() {
+        assert!(
+            !source.contains(&["thread::", "spawn"].concat()),
+            "{name} spawns a thread"
+        );
+        assert!(
+            !source.contains(&["tok", "io"].concat()),
+            "{name} uses an async runtime"
+        );
+    }
+}

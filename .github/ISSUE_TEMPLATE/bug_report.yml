@@ -1,0 +1,41 @@
+name: Bug report
+description: Tell us what went wrong while testing Still
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Still. Please do not include passwords, browsing data, or other private information.
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: still
+    attributes:
+      label: Still version
+      placeholder: 1.0.0 Beta 1
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened?
+      description: Include the steps to reproduce the problem, what you expected, and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot or extra details
+      description: Optional. Check that screenshots do not reveal private information before uploading them.
+  - type: input
+    id: memory
+    attributes:
+      label: RAM use
+      description: Optional. Include the Task Manager memory number if the bug is about RAM use.

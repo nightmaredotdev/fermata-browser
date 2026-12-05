@@ -1,0 +1,1186 @@
+//! Tabs and what the toolbar and shortcuts can do with them. Everything runs on the UI
+//! thread: actions are queued through the message loop, and WebView2 reports views and
+//! page events through callbacks on the same thread.
+
+use crate::{
+    customization::{self, CustomizationConfig},
+    engine, memory, privacy,
+    state::{self, Browser, Tab, View, ViewState, HOME_URL},
+    toolbar, window,
+};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+use url::Url;
+use webview2_com::CreateCoreWebView2ControllerCompletedHandler;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2, ICoreWebView2Deferral, ICoreWebView2NewWindowRequestedEventArgs,
+    COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+};
+use windows::Win32::Foundation::{E_POINTER, RECT};
+
+const SLEEP_AFTER: Duration = Duration::from_secs(60);
+const PRESSURE_CHECK_EVERY: Duration = Duration::from_secs(15);
+const MAX_CLOSED: usize = 10;
+const PAUSE_BACKGROUND_SCRIPT: &str = r#"
+(() => {
+  document.querySelectorAll('audio,video').forEach((media) => media.pause());
+  let style = document.getElementById('__still_background_pause');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = '__still_background_pause';
+    style.textContent = '*,*::before,*::after{animation-play-state:paused!important;transition:none!important}';
+    document.documentElement.append(style);
+  }
+})();
+"#;
+const RESUME_ANIMATIONS_SCRIPT: &str =
+    r#"document.getElementById('__still_background_pause')?.remove();"#;
+
+/// What the toolbar, keyboard shortcuts and pages can ask for.
+pub enum Action {
+    NewTab,
+    ReopenTab,
+    Activate(u64),
+    Close(u64),
+    CloseActive,
+    /// A page closed its own window, such as a finished sign-in popup.
+    ClosedByPage(u64),
+    /// Returns keyboard focus to the active page.
+    FocusPage,
+    /// Opens typed text in the active tab.
+    Navigate(String),
+    /// Activates the tab this many places away, wrapping around.
+    Cycle(isize),
+    Preferences(Box<CustomizationConfig>),
+    /// Typing started in the address box of an empty tab: the engine and a hidden view
+    /// start now, so the page opens without waiting for them.
+    WarmUp,
+    /// Typing ended without opening anything; the hidden view is dropped again.
+    CoolDown,
+}
+
+/// A popup waiting for its view; WebView2 loads the popup's page into it.
+struct Popup {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+impl Popup {
+    fn finish(self, core: Option<&ICoreWebView2>) {
+        unsafe {
+            if let Some(core) = core {
+                let _ = self.args.SetNewWindow(core);
+            }
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
+type PendingPopup = Rc<RefCell<Option<Popup>>>;
+
+fn finish_popup(popup: &PendingPopup, core: Option<&ICoreWebView2>) {
+    if let Some(popup) = popup.borrow_mut().take() {
+        popup.finish(core);
+    }
+}
+
+/// Queues an action; it runs from the message loop, never inside another handler.
+pub fn run(action: Action) {
+    window::post_action(action);
+}
+
+/// Runs a queued action, then refreshes the toolbar and timers.
+pub fn perform(action: Action) {
+    if state::with(|browser| browser.closing).unwrap_or(true) {
+        return;
+    }
+    if let Err(error) = perform_inner(action) {
+        toolbar::toast(&error);
+    }
+    after_change();
+}
+
+/// A key combo bound to an action, pressed in a page or in the address box.
+pub fn shortcut(name: &str) {
+    let action = match name {
+        "focusAddress" => return toolbar::focus_address(),
+        "customize" => return toolbar::show_settings(),
+        "newTab" => Action::NewTab,
+        "closeTab" => Action::CloseActive,
+        "nextTab" => Action::Cycle(1),
+        "previousTab" => Action::Cycle(-1),
+        "reopenTab" => Action::ReopenTab,
+        _ => return,
+    };
+    run(action);
+}
+
+fn perform_inner(action: Action) -> Result<(), String> {
+    match action {
+        Action::NewTab => {
+            open_tab(HOME_URL, None)?;
+            // A new tab starts in the address bar, ready for typing.
+            toolbar::focus_address();
+        }
+        Action::ReopenTab => {
+            if let Some(url) = state::with(|browser| browser.closed.pop()).flatten() {
+                open_tab(&url, None)?;
+            }
+        }
+        Action::Activate(id) => activate(id)?,
+        Action::Close(id) => close_tab(id, true),
+        Action::CloseActive => {
+            if let Some(id) = active_id() {
+                close_tab(id, true);
+            }
+        }
+        Action::ClosedByPage(id) => close_tab(id, false),
+        Action::FocusPage => {
+            if let Some(id) = active_id() {
+                activate(id)?;
+            }
+        }
+        Action::Navigate(input) => {
+            if let Some(id) = active_id() {
+                navigate(id, &input)?;
+            }
+        }
+        Action::Cycle(step) => {
+            let next = state::with(|browser| {
+                let count = browser.tabs.len() as isize;
+                let index = browser.tabs.iter().position(|tab| tab.active)?;
+                let next = (index as isize + step).rem_euclid(count) as usize;
+                (next != index).then(|| browser.tabs[next].id)
+            })
+            .flatten();
+            if let Some(id) = next {
+                activate(id)?;
+            }
+        }
+        Action::Preferences(config) => apply_preferences(*config)?,
+        Action::WarmUp => {
+            let empty = state::with(|browser| {
+                browser
+                    .active()
+                    .filter(|tab| tab.is_empty() && !tab.has_view())
+                    .map(|tab| tab.id)
+            })
+            .flatten();
+            if let Some(id) = empty {
+                request_view(id, None);
+            }
+        }
+        Action::CoolDown => close_empty_views(true),
+    }
+    Ok(())
+}
+
+fn after_change() {
+    toolbar::refresh();
+    arm_sleep_timer();
+    if !has_views() {
+        engine::release_soon();
+    }
+}
+
+fn active_id() -> Option<u64> {
+    state::with(|browser| browser.active().map(|tab| tab.id)).flatten()
+}
+
+/// Whether any tab has a view or is waiting for one; the engine runs only while so.
+pub fn has_views() -> bool {
+    state::with(|browser| browser.tabs.iter().any(Tab::has_view)).unwrap_or(false)
+}
+
+fn close_view(view: &View) {
+    unsafe {
+        let _ = view.controller.Close();
+    }
+}
+
+/// Adds an active tab after `opener`, or at the end. Only tabs with a page get a view.
+fn open_tab(url: &str, opener: Option<u64>) -> Result<u64, String> {
+    leave_fullscreen();
+    let id = state::with(|browser| insert_tab(browser, url, opener))
+        .ok_or("Browser state is unavailable.")?;
+    sleep_pass();
+    if url != HOME_URL {
+        request_view(id, None);
+    }
+    sync_views();
+    Ok(id)
+}
+
+fn insert_tab(browser: &mut Browser, url: &str, opener: Option<u64>) -> u64 {
+    for tab in &mut browser.tabs {
+        tab.active = false;
+    }
+    let id = browser.next_id;
+    browser.next_id += 1;
+    let mut tab = Tab::new(id, url.to_owned(), display_title_from_url(url), true);
+    let position = opener
+        .and_then(|opener| browser.tabs.iter().position(|other| other.id == opener))
+        .map_or(browser.tabs.len(), |index| index + 1);
+    tab.opener = opener;
+    browser.tabs.insert(position, tab);
+    id
+}
+
+/// Opens a sign-in or payment popup as an active tab still connected to its opener.
+pub fn open_popup(
+    opener: u64,
+    url: Url,
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+) {
+    let popup = Popup { args, deferral };
+    let exists = state::with(|browser| browser.tabs.iter().any(|tab| tab.id == opener));
+    if exists != Some(true) {
+        popup.finish(None);
+        queue_sleeping_tab(url);
+        return;
+    }
+    leave_fullscreen();
+    let Some(id) = state::with(|browser| insert_tab(browser, url.as_str(), Some(opener))) else {
+        popup.finish(None);
+        return;
+    };
+    request_view(id, Some(popup));
+    sync_views();
+    after_change();
+}
+
+/// Starts creating a view for a tab. The view loads the tab's address once ready,
+/// unless it is a popup's, which WebView2 fills itself.
+fn request_view(id: u64, popup: Option<Popup>) {
+    let popup: PendingPopup = Rc::new(RefCell::new(popup));
+    let token = state::with(|browser| {
+        let token = browser.next_id;
+        browser.next_id += 1;
+        let tab = browser.tab(id)?;
+        tab.view = ViewState::Pending(token);
+        Some(token)
+    })
+    .flatten();
+    let Some(token) = token else {
+        finish_popup(&popup, None);
+        return;
+    };
+    engine::environment(Box::new(move |environment| {
+        let environment = match environment {
+            Ok(environment) => environment,
+            Err(error) => return view_failed(id, token, &error, &popup),
+        };
+        let created = popup.clone();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                let controller = result.and_then(|()| controller.ok_or_else(|| E_POINTER.into()));
+                view_created(id, token, controller, &created);
+                Ok(())
+            },
+        ));
+        if let Err(error) =
+            unsafe { environment.CreateCoreWebView2Controller(window::hwnd(), &handler) }
+        {
+            view_failed(
+                id,
+                token,
+                &format!("Could not create the tab view: {error}"),
+                &popup,
+            );
+        }
+    }));
+}
+
+fn is_pending(id: u64, token: u64) -> bool {
+    state::with(|browser| {
+        browser
+            .tab(id)
+            .is_some_and(|tab| matches!(tab.view, ViewState::Pending(t) if t == token))
+            && !browser.closing
+    })
+    .unwrap_or(false)
+}
+
+fn view_failed(id: u64, token: u64, error: &str, popup: &PendingPopup) {
+    finish_popup(popup, None);
+    if is_pending(id, token) {
+        state::with(|browser| {
+            if let Some(tab) = browser.tab(id) {
+                tab.view = ViewState::None;
+                tab.loading = false;
+            }
+        });
+        toolbar::toast(error);
+    }
+    after_change();
+}
+
+fn view_created(
+    id: u64,
+    token: u64,
+    controller: windows::core::Result<
+        webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    >,
+    popup: &PendingPopup,
+) {
+    let view = controller.and_then(|controller| {
+        let core = unsafe { controller.CoreWebView2()? };
+        Ok(View { controller, core })
+    });
+    let view = match view {
+        Ok(view) => view,
+        Err(error) => {
+            return view_failed(
+                id,
+                token,
+                &format!("Could not create the tab view: {error}"),
+                popup,
+            )
+        }
+    };
+    if !is_pending(id, token) {
+        // The tab was closed, put to sleep or emptied while its view was being made.
+        close_view(&view);
+        finish_popup(popup, None);
+        after_change();
+        return;
+    }
+    // A view without Still's protections is never used.
+    if let Err(error) = privacy::harden(&view, id, toolbar::view_background()) {
+        close_view(&view);
+        let message = format!("Could not secure the tab view: {error}");
+        return view_failed(id, token, &message, popup);
+    }
+    unsafe {
+        let _ = view.controller.SetBounds(view_rect(id));
+        let _ = view.controller.SetIsVisible(false);
+    }
+    let url = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        tab.view = ViewState::Live(view.clone());
+        tab.shown = false;
+        Some(tab.url.clone())
+    })
+    .flatten()
+    .unwrap_or_default();
+    if popup.borrow().is_some() {
+        finish_popup(popup, Some(&view.core));
+    } else if url != HOME_URL {
+        unsafe {
+            let _ = view
+                .core
+                .Navigate(&windows::core::HSTRING::from(url.as_str()));
+        }
+    }
+    sync_views();
+    if active_id() == Some(id) && url != HOME_URL {
+        focus_active();
+    }
+    after_change();
+}
+
+/// Shows the active tab's view and hides and pauses the others. Hidden views of empty
+/// background tabs (left from typing) are dropped.
+fn sync_views() {
+    close_empty_views(false);
+    let changes = state::with(|browser| {
+        browser
+            .tabs
+            .iter_mut()
+            .filter_map(|tab| {
+                let want = tab.active && !tab.is_empty();
+                let view = tab.live_view()?;
+                (tab.shown != want).then(|| {
+                    tab.shown = want;
+                    (view, want)
+                })
+            })
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    for (view, show) in changes {
+        unsafe {
+            if show {
+                let _ = view.controller.SetIsVisible(true);
+                privacy::run_script(&view.core, RESUME_ANIMATIONS_SCRIPT);
+            } else {
+                privacy::run_script(&view.core, PAUSE_BACKGROUND_SCRIPT);
+                let _ = view.controller.SetIsVisible(false);
+            }
+        }
+    }
+    window::repaint();
+}
+
+/// Drops the views of empty tabs: those in the background, or all of them when
+/// `include_active` (typing ended without opening a page).
+fn close_empty_views(include_active: bool) {
+    let views = state::with(|browser| {
+        let mut views = Vec::new();
+        for tab in &mut browser.tabs {
+            if tab.is_empty() && tab.has_view() && (include_active || !tab.active) {
+                if let Some(view) = tab.live_view() {
+                    views.push(view);
+                }
+                tab.view = ViewState::None;
+                tab.shown = false;
+            }
+        }
+        views
+    })
+    .unwrap_or_default();
+    for view in &views {
+        close_view(view);
+    }
+}
+
+/// Moves keyboard focus to the active page, or to the address box for an empty tab.
+fn focus_active() {
+    let view = state::with(|browser| {
+        browser
+            .active()
+            .filter(|tab| tab.shown)
+            .and_then(Tab::live_view)
+    })
+    .flatten();
+    match view {
+        Some(view) => unsafe {
+            let _ = view
+                .controller
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        },
+        None => {
+            if active_id().is_some_and(|id| !has_pending(id)) {
+                toolbar::focus_address();
+            }
+        }
+    }
+}
+
+fn has_pending(id: u64) -> bool {
+    state::with(|browser| {
+        browser
+            .tab(id)
+            .is_some_and(|tab| matches!(tab.view, ViewState::Pending(_)) && !tab.is_empty())
+    })
+    .unwrap_or(false)
+}
+
+/// Activates the window's focus target after Alt+Tab or a taskbar click.
+pub fn restore_focus() {
+    focus_active();
+}
+
+/// Closes a tab and, if it was active, activates its opener or the tab before it.
+/// `remember` keeps its address for reopening.
+fn close_tab(id: u64, remember: bool) {
+    if state::with(|browser| browser.fullscreen == Some(id)).unwrap_or(false) {
+        set_fullscreen(id, false);
+    }
+    let closed = state::with(|browser| {
+        if browser.tabs.len() <= 1 {
+            return None;
+        }
+        let index = browser.tabs.iter().position(|tab| tab.id == id)?;
+        let tab = browser.tabs.remove(index);
+        if remember && (tab.url.starts_with("https://") || tab.url.starts_with("http://")) {
+            if browser.closed.len() == MAX_CLOSED {
+                browser.closed.remove(0);
+            }
+            browser.closed.push(tab.url.clone());
+        }
+        for other in &mut browser.tabs {
+            if other.opener == Some(tab.id) {
+                other.opener = None;
+            }
+        }
+        let next = tab.active.then(|| {
+            let next_index = tab
+                .opener
+                .and_then(|opener| browser.tabs.iter().position(|other| other.id == opener))
+                .unwrap_or_else(|| index.saturating_sub(1).min(browser.tabs.len() - 1));
+            browser.tabs[next_index].id
+        });
+        Some((tab.live_view(), next))
+    })
+    .flatten();
+    let Some((view, next)) = closed else {
+        return;
+    };
+    if let Some(view) = view {
+        close_view(&view);
+    }
+    match next {
+        Some(next) => {
+            let _ = activate(next);
+        }
+        None => sync_views(),
+    }
+}
+
+fn activate(id: u64) -> Result<(), String> {
+    let switched = state::with(|browser| {
+        let index = browser.tabs.iter().position(|tab| tab.id == id)?;
+        let was_active = browser.tabs[index].active;
+        for tab in &mut browser.tabs {
+            tab.active = false;
+        }
+        let tab = &mut browser.tabs[index];
+        tab.active = true;
+        tab.last_active = Instant::now();
+        Some(!was_active)
+    })
+    .flatten()
+    .ok_or("Tab not found.")?;
+    if switched {
+        leave_fullscreen();
+    }
+    sleep_pass();
+    let needs_view = state::with(|browser| {
+        browser
+            .tab(id)
+            .is_some_and(|tab| !tab.has_view() && !tab.is_empty())
+    })
+    .unwrap_or(false);
+    if needs_view {
+        request_view(id, None);
+    }
+    sync_views();
+    focus_active();
+    Ok(())
+}
+
+fn navigate(id: u64, input: &str) -> Result<(), String> {
+    let search = state::with(|browser| browser.config.search_url.clone()).unwrap_or_default();
+    let target = normalize_input(input, &search)?;
+    if target == HOME_URL {
+        // An empty address empties the tab and ends its page.
+        let view = state::with(|browser| {
+            let tab = browser.tab(id)?;
+            tab.url = HOME_URL.into();
+            tab.title = display_title_from_url(HOME_URL);
+            tab.loading = false;
+            tab.shown = false;
+            let view = tab.live_view();
+            tab.view = ViewState::None;
+            view
+        })
+        .flatten();
+        if let Some(view) = view {
+            close_view(&view);
+        }
+        sync_views();
+        toolbar::focus_address();
+        return Ok(());
+    }
+    let (view, has_view) = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        tab.url = target.clone();
+        tab.title = display_title_from_url(&target);
+        tab.last_active = Instant::now();
+        tab.loading = true;
+        Some((tab.live_view(), tab.has_view()))
+    })
+    .flatten()
+    .ok_or("Tab not found.")?;
+    // An empty tab that gets a page may push another tab over the live limit.
+    sleep_pass();
+    match view {
+        Some(view) => unsafe {
+            view.core
+                .Navigate(&windows::core::HSTRING::from(target.as_str()))
+                .map_err(|error| format!("Could not navigate: {error}"))?;
+        },
+        // A hidden view from typing is still being made; it loads the page when ready.
+        None if has_view => {}
+        None => request_view(id, None),
+    }
+    sync_views();
+    focus_active();
+    Ok(())
+}
+
+/// Puts background tabs to sleep: those over the live limit, those idle for
+/// `SLEEP_AFTER`, and the oldest one while memory is low. Returns whether any slept.
+fn sleep_pass() -> bool {
+    let views = state::with(|browser| {
+        let max_live = browser.config.performance.max_live_tabs;
+        let mut candidates = browser
+            .tabs
+            .iter()
+            .filter(|tab| can_sleep(browser, tab))
+            .map(|tab| (tab.id, tab.last_active))
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        candidates.sort_by_key(|(_, last_active)| *last_active);
+        // The active tab counts even while its view is still being made.
+        let live_count = browser
+            .tabs
+            .iter()
+            .filter(|tab| (tab.has_view() || tab.active) && !tab.is_empty())
+            .count();
+        let overflow = live_count.saturating_sub(max_live);
+        let pressure = memory::is_under_pressure();
+        let now = Instant::now();
+        let selected = candidates
+            .iter()
+            .enumerate()
+            .filter(|(index, (_, last_active))| {
+                *index < overflow
+                    || (pressure && *index == 0)
+                    || now.duration_since(*last_active) >= SLEEP_AFTER
+            })
+            .map(|(_, (id, _))| *id)
+            .collect::<Vec<_>>();
+        let mut views = Vec::new();
+        for tab in &mut browser.tabs {
+            if selected.contains(&tab.id) {
+                if let Some(view) = tab.live_view() {
+                    views.push((tab.id, view));
+                }
+                tab.view = ViewState::None;
+                tab.shown = false;
+                tab.loading = false;
+            }
+        }
+        views
+    })
+    .unwrap_or_default();
+
+    for (id, view) in &views {
+        // The page may have moved on from the address the tab last recorded.
+        if let Some(url) = privacy::source(&view.core) {
+            address_changed(*id, &url);
+        }
+        close_view(view);
+    }
+    !views.is_empty()
+}
+
+/// Background tabs that may sleep: not active, awake, with a page, not downloading,
+/// and not part of an open popup and its opener.
+fn can_sleep(browser: &Browser, tab: &Tab) -> bool {
+    !tab.active
+        && tab.has_view()
+        && !tab.is_empty()
+        && tab.downloads == 0
+        && tab.opener.is_none()
+        && !browser
+            .tabs
+            .iter()
+            .any(|other| other.opener == Some(tab.id))
+}
+
+/// How long until the next background tab is due to sleep, capped so memory pressure
+/// is still noticed. `None` when no background tab is live, so no timer runs at all.
+fn next_sleep_check() -> Option<Duration> {
+    state::with(|browser| {
+        let oldest = browser
+            .tabs
+            .iter()
+            .filter(|tab| can_sleep(browser, tab))
+            .map(|tab| tab.last_active)
+            .min()?;
+        Some(
+            (oldest + SLEEP_AFTER)
+                .saturating_duration_since(Instant::now())
+                .min(PRESSURE_CHECK_EVERY),
+        )
+    })
+    .flatten()
+}
+
+fn arm_sleep_timer() {
+    match next_sleep_check() {
+        Some(wait) => window::set_timer(window::SLEEP_TIMER, wait.as_millis() as u32),
+        None => window::kill_timer(window::SLEEP_TIMER),
+    }
+}
+
+pub fn sleep_timer() {
+    window::kill_timer(window::SLEEP_TIMER);
+    sleep_pass();
+    after_change();
+}
+
+/// The area a tab's view covers: below the toolbar, or the whole window in fullscreen.
+fn view_rect(id: u64) -> RECT {
+    let mut rect = window::client_rect();
+    let fullscreen = state::with(|browser| browser.fullscreen == Some(id)).unwrap_or(false);
+    if !fullscreen {
+        rect.top = toolbar::height_px().min(rect.bottom);
+    }
+    rect
+}
+
+/// Keeps live views sized to the window; called when the window resizes.
+pub fn resize_views() {
+    let views = state::with(|browser| {
+        browser
+            .tabs
+            .iter()
+            .filter_map(|tab| Some((tab.id, tab.live_view()?)))
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    for (id, view) in views {
+        unsafe {
+            let _ = view.controller.SetBounds(view_rect(id));
+        }
+    }
+}
+
+/// WebView2 places its own popups (select lists, tooltips) from the window position.
+pub fn window_moved() {
+    let views = state::with(|browser| {
+        browser
+            .tabs
+            .iter()
+            .filter_map(Tab::live_view)
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    for view in views {
+        unsafe {
+            let _ = view.controller.NotifyParentWindowPositionChanged();
+        }
+    }
+}
+
+/// Shows a page's fullscreen element, such as a video, over the whole screen, or
+/// restores the window when the page leaves fullscreen.
+pub fn set_fullscreen(id: u64, on: bool) {
+    let changed = state::with(|browser| {
+        let active = browser.active().is_some_and(|tab| tab.id == id);
+        if on && active {
+            browser.fullscreen = Some(id);
+        } else if !on && browser.fullscreen == Some(id) {
+            browser.fullscreen = None;
+        } else {
+            return false;
+        }
+        true
+    })
+    .unwrap_or(false);
+    if !changed {
+        return;
+    }
+    window::set_fullscreen(on);
+    toolbar::set_visible(!on);
+    resize_views();
+}
+
+/// Leaves fullscreen before another tab is shown.
+fn leave_fullscreen() {
+    let fullscreen = state::with(|browser| {
+        let id = browser.fullscreen?;
+        Some((id, browser.tab(id).and_then(|tab| tab.live_view())))
+    })
+    .flatten();
+    if let Some((id, view)) = fullscreen {
+        if let Some(view) = view {
+            privacy::run_script(&view.core, "document.exitFullscreen?.()");
+        }
+        set_fullscreen(id, false);
+    }
+}
+
+pub fn download_started(id: u64, name: &str) {
+    state::with(|browser| {
+        if let Some(tab) = browser.tab(id) {
+            tab.downloads += 1;
+        }
+    });
+    toolbar::toast(&format!("Downloading {name}"));
+}
+
+pub fn download_finished(id: u64, name: &str, saved: bool) {
+    state::with(|browser| {
+        if let Some(tab) = browser.tab(id) {
+            tab.downloads = tab.downloads.saturating_sub(1);
+        }
+    });
+    toolbar::toast(&if saved {
+        format!("Saved {name} to Downloads")
+    } else {
+        format!("Download failed: {name}")
+    });
+    arm_sleep_timer();
+}
+
+pub fn page_started(id: u64) {
+    state::with(|browser| {
+        if let Some(tab) = browser.tab(id) {
+            tab.loading = true;
+        }
+    });
+    toolbar::refresh();
+}
+
+pub fn page_finished(id: u64) {
+    let found = state::with(|browser| {
+        let style = browser.page_style.clone();
+        let tab = browser.tab(id)?;
+        tab.loading = false;
+        if tab.title.trim().is_empty() {
+            tab.title = display_title_from_url(&tab.url);
+        }
+        Some((style, tab.live_view()))
+    })
+    .flatten();
+    if let Some((style, Some(view))) = found {
+        privacy::run_script(&view.core, &style);
+    }
+    toolbar::refresh();
+}
+
+pub fn title_changed(id: u64, title: &str) {
+    let changed = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        let clean = title.trim();
+        let next = if clean.is_empty() {
+            display_title_from_url(&tab.url)
+        } else {
+            clean.chars().take(80).collect()
+        };
+        (tab.title != next).then(|| tab.title = next)
+    })
+    .flatten();
+    if changed.is_some() {
+        toolbar::refresh();
+    }
+}
+
+/// The page's address changed: a navigation, a redirect or a script update.
+pub fn address_changed(id: u64, url: &Url) {
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
+    state::with(|browser| {
+        if let Some(tab) = browser.tab(id) {
+            tab.url = url.to_string();
+        }
+    });
+    toolbar::refresh();
+}
+
+/// The engine's browser process crashed; every view is gone. The active page opens
+/// again, which starts a new engine.
+pub fn engine_lost() {
+    let active = state::with(|browser| {
+        for tab in &mut browser.tabs {
+            tab.view = ViewState::None;
+            tab.shown = false;
+            tab.loading = false;
+        }
+        browser
+            .active()
+            .filter(|tab| !tab.is_empty())
+            .map(|tab| tab.id)
+    })
+    .flatten();
+    toolbar::toast("The browser engine stopped and was restarted.");
+    if let Some(id) = active {
+        request_view(id, None);
+    }
+    after_change();
+}
+
+/// Starts the engine again with new browser arguments (software rendering), reopening
+/// the active page.
+fn restart_engine() {
+    if !engine::is_running() {
+        return;
+    }
+    let views = state::with(|browser| {
+        let mut views = Vec::new();
+        for tab in &mut browser.tabs {
+            if let Some(view) = tab.live_view() {
+                views.push((tab.id, view));
+            }
+            tab.view = ViewState::None;
+            tab.shown = false;
+            tab.loading = false;
+        }
+        views
+    })
+    .unwrap_or_default();
+    for (id, view) in &views {
+        if let Some(url) = privacy::source(&view.core) {
+            address_changed(*id, &url);
+        }
+        close_view(view);
+    }
+    engine::stop_now();
+    let active = state::with(|browser| {
+        browser
+            .active()
+            .filter(|tab| !tab.is_empty())
+            .map(|tab| tab.id)
+    })
+    .flatten();
+    if let Some(id) = active {
+        request_view(id, None);
+    }
+}
+
+/// Saves changed settings and applies them to live tabs and the toolbar.
+fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
+    let config_dir = state::with(|browser| browser.config_dir.clone()).unwrap_or_default();
+    let saved = customization::save(&config_dir, config)?;
+    let (views, style, blocking_changed, software_changed) = state::with(|browser| {
+        let blocking_changed = browser.blocking() != saved.privacy.aggressive_ad_tracker_blocking;
+        let software_changed =
+            browser.config.performance.software_rendering != saved.performance.software_rendering;
+        browser.set_config(saved.clone());
+        let views = browser
+            .tabs
+            .iter()
+            .filter_map(Tab::live_view)
+            .collect::<Vec<_>>();
+        (
+            views,
+            browser.page_style.clone(),
+            blocking_changed,
+            software_changed,
+        )
+    })
+    .ok_or("Browser state is unavailable.")?;
+    toolbar::config_changed();
+    let background = toolbar::view_background();
+    for view in &views {
+        if blocking_changed {
+            privacy::apply_optional_protections(
+                &view.core,
+                saved.privacy.aggressive_ad_tracker_blocking,
+            );
+        }
+        privacy::run_script(&view.core, &style);
+        if let Ok(controller2) = windows::core::Interface::cast::<
+            webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller2,
+        >(&view.controller)
+        {
+            unsafe {
+                let _ = controller2.SetDefaultBackgroundColor(background);
+            }
+        }
+    }
+    if software_changed {
+        restart_engine();
+    }
+    Ok(())
+}
+
+/// Closing the window: every view closes, the engine exits, then the window goes. The
+/// profile folder is deleted after the message loop ends (see `main`).
+pub fn shutdown() {
+    let views = state::with(|browser| {
+        if browser.closing {
+            return None;
+        }
+        browser.closing = true;
+        let mut views = Vec::new();
+        for tab in &mut browser.tabs {
+            if let Some(view) = tab.live_view() {
+                views.push(view);
+            }
+            tab.view = ViewState::None;
+        }
+        Some(views)
+    })
+    .flatten();
+    let Some(views) = views else {
+        return;
+    };
+    window::hide();
+    for view in &views {
+        close_view(view);
+    }
+    // Never wait forever on the engine.
+    window::set_timer(window::QUIT_TIMER, 5000);
+    engine::shutdown(Box::new(window::destroy));
+}
+
+pub fn webpage_style_script(config: &CustomizationConfig) -> String {
+    let color_scheme = match config.appearance.theme.as_str() {
+        "dark" => "dark",
+        "light" => "light",
+        _ => "light dark",
+    };
+    let reduce_motion = if config.webpage.reduce_motion {
+        "style.textContent='*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}';"
+    } else {
+        "style.remove();"
+    };
+    format!(
+        r#"(() => {{
+  const root = document.documentElement;
+  root.style.colorScheme = '{color_scheme}';
+  let style = document.getElementById('__still_safe_page_style');
+  if (!style) {{ style = document.createElement('style'); style.id = '__still_safe_page_style'; root.append(style); }}
+  {reduce_motion}
+}})();"#
+    )
+}
+
+/// Links that ask for a new window (middle-click, Ctrl+click, target=_blank) become
+/// a sleeping tab: only the URL is stored, so nothing loads until it is opened.
+pub fn queue_sleeping_tab(url: Url) {
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
+    state::with(|browser| {
+        let id = browser.next_id;
+        browser.next_id += 1;
+        let url = url.to_string();
+        let title = display_title_from_url(&url);
+        browser.tabs.push(Tab::new(id, url, title, false));
+    });
+    toolbar::refresh();
+}
+
+/// Tabs only show web pages (and the blank page WebView2 starts popups with).
+pub fn is_allowed_navigation(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") || url.as_str() == "about:blank"
+}
+
+/// Private IPv4 addresses, loopback and `.local` names are home-network hosts,
+/// which rarely serve HTTPS, so they open over plain HTTP.
+fn is_local_host(value: &str) -> bool {
+    let host = value.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    host == "localhost"
+        || host.ends_with(".local")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_private() || ip.is_loopback())
+}
+
+pub fn normalize_input(input: &str, search_template: &str) -> Result<String, String> {
+    let value = input.trim();
+    if value.is_empty() {
+        return Ok(HOME_URL.into());
+    }
+    // `host:port` (e.g. `localhost:8080`) also parses as a URL with scheme `host`.
+    let host_with_port = value.split_once(':').is_some_and(|(_, rest)| {
+        let port = rest.split('/').next().unwrap_or_default();
+        !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+    });
+    if let Ok(parsed) = Url::parse(value) {
+        if matches!(parsed.scheme(), "http" | "https") {
+            return Ok(parsed.to_string());
+        }
+        if !host_with_port {
+            return Err("Still only opens HTTP and HTTPS addresses.".into());
+        }
+    }
+
+    let is_host = !value.chars().any(char::is_whitespace)
+        && (value.contains('.') || value.starts_with("localhost"));
+    if is_host {
+        let scheme = if is_local_host(value) {
+            "http"
+        } else {
+            "https"
+        };
+        return Url::parse(&format!("{scheme}://{value}"))
+            .map(|url| url.to_string())
+            .map_err(|_| "That address is not valid.".to_string());
+    }
+
+    let query: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+    Url::parse(&search_template.replacen("%s", &query, 1))
+        .map(|url| url.to_string())
+        .map_err(|_| "The configured search address is not valid.".into())
+}
+
+fn display_title_from_url(value: &str) -> String {
+    if value == HOME_URL {
+        return "New tab".into();
+    }
+    Url::parse(value)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "New tab".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::customization::DEFAULT_SEARCH_URL as SEARCH;
+
+    #[test]
+    fn searches_plain_language_with_the_configured_engine() {
+        let url = normalize_input("quiet private browser", SEARCH).unwrap();
+        assert_eq!(url, "http://localhost:8080/search?q=quiet+private+browser");
+        let url = normalize_input("a&b", "https://lite.duckduckgo.com/lite/?q=%s").unwrap();
+        assert_eq!(url, "https://lite.duckduckgo.com/lite/?q=a%26b");
+    }
+
+    #[test]
+    fn upgrades_hostnames_to_https() {
+        assert_eq!(
+            normalize_input("example.com", SEARCH).unwrap(),
+            "https://example.com/"
+        );
+    }
+
+    #[test]
+    fn home_network_hosts_use_http() {
+        for (input, expected) in [
+            ("192.168.1.50:8080", "http://192.168.1.50:8080/"),
+            ("10.0.0.2/admin", "http://10.0.0.2/admin"),
+            ("nas.local", "http://nas.local/"),
+            ("localhost:8080", "http://localhost:8080/"),
+            ("8.8.8.8", "https://8.8.8.8/"),
+        ] {
+            assert_eq!(normalize_input(input, SEARCH).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn tabs_only_navigate_to_web_pages() {
+        for url in [
+            "https://example.com/",
+            "http://localhost:8080/search?q=a",
+            "about:blank",
+        ] {
+            assert!(is_allowed_navigation(&Url::parse(url).unwrap()), "{url}");
+        }
+        for url in [
+            "file:///C:/secret.txt",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "about:settings",
+            "edge://settings",
+        ] {
+            assert!(!is_allowed_navigation(&Url::parse(url).unwrap()), "{url}");
+        }
+    }
+
+    #[test]
+    fn empty_input_empties_the_tab() {
+        assert_eq!(normalize_input("   ", SEARCH).unwrap(), HOME_URL);
+        assert_eq!(display_title_from_url(HOME_URL), "New tab");
+    }
+
+    #[test]
+    fn rejects_dangerous_schemes() {
+        assert!(normalize_input("file:///C:/secret.txt", SEARCH).is_err());
+        assert!(normalize_input("javascript:alert(1)", SEARCH).is_err());
+    }
+
+    #[test]
+    fn page_style_has_no_home_page_handling() {
+        let script = webpage_style_script(&CustomizationConfig::default());
+        assert!(script.contains("colorScheme = 'dark'"));
+        assert!(!script.contains("home.html"));
+    }
+}

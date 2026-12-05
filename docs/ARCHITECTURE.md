@@ -1,0 +1,108 @@
+# Architecture
+
+Still is a small Rust program around the Windows WebView2 engine, not a new HTML
+renderer. It talks to Win32 and WebView2 directly, with no application framework.
+
+```text
+still-browser.exe   one process, one UI thread, one message loop
+├─ window.rs        main window: native frame without a title bar, fullscreen
+├─ toolbar.rs       native toolbar (GDI) and the address box (Windows edit control)
+├─ browser.rs       tab model and actions
+├─ engine.rs        starts and stops WebView2 on demand
+├─ privacy.rs       per-view hardening, request blocker hooks, temporary profile
+├─ blocker.rs       compact domain blocklist, third-party cookie rules
+└─ customization.rs preferences.json
+        │ COM calls and callbacks, all on the UI thread
+        ▼
+msedgewebview2.exe  browser, GPU, network, storage, crashpad, renderers;
+                    runs only while a tab shows a page
+```
+
+## Threads
+
+Still has one thread. Toolbar clicks and shortcuts queue an action through the
+message loop, so an action never runs inside another handler. WebView2 reports
+finished views and page events through callbacks on the same thread. Timers (tab
+sleeping, engine stop, toast messages) are window timers, not threads. There is no
+async runtime.
+
+## The engine runs only while needed
+
+An empty tab is not a web page: the window paints its background and nothing else
+runs. The WebView2 engine starts when a tab needs a view (a typed address, a
+reopened or woken tab) and stops three seconds after the last view closes. Typing in
+the address bar of an empty tab starts the engine and a hidden view at the first
+keystroke, so the page usually opens without waiting for the engine; leaving the
+address bar without opening anything drops them again.
+
+A new engine waits until the previous browser process has exited
+(`BrowserProcessExited`), because both would use the same profile folder. If the
+browser process crashes, every view is gone; the active page opens again in a new
+engine.
+
+## Trust boundaries
+
+Still's interface is native (`toolbar.rs`): a standard edit control for the address,
+and the tab strip, settings icon and window controls drawn with GDI. It is not web
+content, so pages have nothing of Still's to reach: no IPC endpoint, no host objects,
+no web messaging, no custom URL scheme and no script injected by a framework. A view
+that cannot be hardened is closed instead of shown.
+
+Websites get content views with developer tools, host objects, web messaging,
+autofill and password saving disabled. Tabs navigate only to HTTP, HTTPS and the
+blank page WebView2 starts popups with. New windows become tabs (sign-in popups stay
+connected to their opener), and downloads go to the Downloads folder.
+
+Release builds remove `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` from their environment
+at startup, since it could open a remote debugging port. Builds with the `measure`
+feature keep it for benchmarks. Crash dumps stay on the PC instead of being uploaded
+to Microsoft.
+
+Rust owns tab state. Closing or sleeping a view keeps only its URL and title in
+memory, which disappears with the process.
+
+## Session lifecycle
+
+1. Startup removes abandoned `session-*` folders not locked by a running Still.
+2. Still creates one fresh temporary profile folder and locks it. Each engine start
+   uses that folder, so sign-ins survive the engine stopping during a session.
+3. Closing the window closes every view and stops the engine. Once its processes
+   have exited (at most five seconds), the folder is deleted.
+
+A crash can prevent step 3. Step 1 is the recovery path, and abandoned data is never
+reused.
+
+## Window
+
+The main window keeps Windows' own resizable frame, so edges, the shadow, snapping
+and maximizing are native; only the title bar is removed (`WM_NCCALCSIZE`), and the
+top edge resizes through hit-testing. Dragging empty toolbar space moves the window.
+Page fullscreen covers the monitor and hides the toolbar.
+
+## Toolbar drawing
+
+GDI has no anti-aliasing, so each rounded shape and circle is drawn once at four
+times its size and averaged down into a small cached bitmap. Repaints copy the
+cached pieces; the cache is rebuilt when the theme or display scale changes.
+
+## Customization
+
+Settings is a native popup menu that exists only while it is open. Rust validates
+every change, bounds numeric values, and rejects privacy weakening before writing
+the small `preferences.json` file. Software rendering applies from the next engine
+start; changing it while a page is open restarts the engine and reopens the page.
+
+## Tab sleeping and memory pressure
+
+Inactive views are hidden and paused immediately. Rust closes views idle for one
+minute, the least recently used views above `maxLiveTabs`, and an inactive view when
+Windows reports high memory pressure. Reactivation creates a fresh view at the
+recorded URL; page state is not restored. The default `maxLiveTabs: 1` keeps only
+the selected page resident.
+
+## Building
+
+`cargo build --release --manifest-path src-tauri/Cargo.toml` produces the whole
+app: one portable `still-browser.exe`. `build.rs` embeds the icon (`still.rc`) and a
+manifest for Common Controls 6, which the address box's placeholder text needs.
+Still is Windows-only.

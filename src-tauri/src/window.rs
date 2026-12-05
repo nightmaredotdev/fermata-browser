@@ -1,0 +1,377 @@
+//! The main window. Windows keeps its real resizable frame (edges, shadow, snapping);
+//! only the title bar is removed, so the toolbar sits at the very top. The window
+//! paints its own background, which is all an empty tab shows.
+
+use crate::{browser, engine, toolbar};
+use std::cell::Cell;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
+    InvalidateRect, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Runs a boxed `browser::Action` (see `post_action`).
+const WM_ACTION: u32 = WM_APP + 20;
+const WM_RESTORE_FOCUS: u32 = WM_APP + 21;
+
+pub const SLEEP_TIMER: usize = 1;
+pub const ENGINE_TIMER: usize = 2;
+pub const QUIT_TIMER: usize = 3;
+
+const MIN_WIDTH: i32 = 720;
+const MIN_HEIGHT: i32 = 480;
+
+thread_local! {
+    static MAIN: Cell<isize> = const { Cell::new(0) };
+    /// Placement and style to restore when fullscreen ends.
+    static SAVED: Cell<Option<(WINDOWPLACEMENT, isize)>> = const { Cell::new(None) };
+}
+
+pub fn hwnd() -> HWND {
+    HWND(MAIN.get() as *mut _)
+}
+
+pub fn is_fullscreen() -> bool {
+    SAVED.with(|saved| saved.get().is_some())
+}
+
+fn scaled(dpi: u32, value: i32) -> i32 {
+    value * dpi as i32 / 96
+}
+
+/// The resize band along the top edge, which has no real frame above it.
+pub fn resize_band(dpi: u32) -> i32 {
+    unsafe {
+        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
+}
+
+pub fn create() -> Result<HWND, String> {
+    unsafe {
+        let instance = GetModuleHandleW(None)
+            .map_err(|error| format!("Could not read the module handle: {error}"))?;
+        let icon = LoadIconW(
+            Some(instance.into()),
+            PCWSTR(std::ptr::without_provenance(1)),
+        )
+        .unwrap_or_default();
+        let class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance.into(),
+            hIcon: icon,
+            hIconSm: icon,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: w!("StillWindow"),
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+        let dpi = GetDpiForSystem();
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("StillWindow"),
+            w!("Still"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            scaled(dpi, 1100),
+            scaled(dpi, 720),
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .map_err(|error| format!("Could not create the window: {error}"))?;
+        MAIN.set(hwnd.0 as isize);
+        // Applies the frame without a title bar (see WM_NCCALCSIZE).
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+        Ok(hwnd)
+    }
+}
+
+pub fn show() {
+    unsafe {
+        let _ = ShowWindow(hwnd(), SW_SHOWNORMAL);
+    }
+}
+
+pub fn run_loop() {
+    unsafe {
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// Queues an action for the message loop, so it never runs inside another handler.
+pub fn post_action(action: browser::Action) {
+    let raw = Box::into_raw(Box::new(action));
+    unsafe {
+        if PostMessageW(Some(hwnd()), WM_ACTION, WPARAM(0), LPARAM(raw as isize)).is_err() {
+            drop(Box::from_raw(raw));
+        }
+    }
+}
+
+pub fn set_timer(id: usize, milliseconds: u32) {
+    unsafe {
+        SetTimer(Some(hwnd()), id, milliseconds.max(1), None);
+    }
+}
+
+pub fn kill_timer(id: usize) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd()), id);
+    }
+}
+
+pub fn repaint() {
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd()), None, false);
+    }
+}
+
+pub fn hide() {
+    unsafe {
+        let _ = ShowWindow(hwnd(), SW_HIDE);
+    }
+}
+
+pub fn destroy() {
+    unsafe {
+        let _ = DestroyWindow(hwnd());
+    }
+}
+
+pub fn minimize() {
+    unsafe {
+        let _ = ShowWindow(hwnd(), SW_MINIMIZE);
+    }
+}
+
+pub fn toggle_maximize() {
+    unsafe {
+        let command = if IsZoomed(hwnd()).as_bool() {
+            SW_RESTORE
+        } else {
+            SW_MAXIMIZE
+        };
+        let _ = ShowWindow(hwnd(), command);
+    }
+}
+
+pub fn close() {
+    unsafe {
+        let _ = PostMessageW(Some(hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+pub fn is_maximized() -> bool {
+    unsafe { IsZoomed(hwnd()).as_bool() }
+}
+
+pub fn client_rect() -> RECT {
+    let mut rect = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd(), &mut rect);
+    }
+    rect
+}
+
+/// Covers the whole monitor with the window, or restores it.
+pub fn set_fullscreen(on: bool) {
+    let hwnd = hwnd();
+    unsafe {
+        if on && !is_fullscreen() {
+            let mut placement = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            let _ = GetWindowPlacement(hwnd, &mut placement);
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            SAVED.set(Some((placement, style)));
+            let mut monitor = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let _ = GetMonitorInfoW(
+                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
+            );
+            let popup = (style & !(WS_OVERLAPPEDWINDOW.0 as isize)) | WS_POPUP.0 as isize;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, popup);
+            let area = monitor.rcMonitor;
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top,
+                SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
+            );
+        } else if !on {
+            let Some((placement, style)) = SAVED.take() else {
+                return;
+            };
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            let _ = SetWindowPlacement(hwnd, &placement);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_NCCALCSIZE if wparam.0 != 0 => {
+            // Keeps the side and bottom frame but no title bar: the client area starts at
+            // the window's top edge. A maximized window extends past the screen by the
+            // frame width, so its top is moved back onto the screen.
+            let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+            let top = params.rgrc[0].top;
+            DefWindowProcW(hwnd, message, wparam, lparam);
+            params.rgrc[0].top = top;
+            if IsZoomed(hwnd).as_bool() {
+                params.rgrc[0].top += resize_band(GetDpiForWindow(hwnd));
+            }
+            return LRESULT(0);
+        }
+        WM_NCHITTEST => {
+            let hit = DefWindowProcW(hwnd, message, wparam, lparam);
+            if hit.0 != HTCLIENT as isize || IsZoomed(hwnd).as_bool() || is_fullscreen() {
+                return hit;
+            }
+            let mut point = POINT {
+                x: (lparam.0 & 0xffff) as u16 as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32,
+            };
+            let _ = ScreenToClient(hwnd, &mut point);
+            let band = resize_band(GetDpiForWindow(hwnd));
+            if point.y < band {
+                let width = client_rect().right;
+                let code = if point.x < band * 2 {
+                    HTTOPLEFT
+                } else if point.x >= width - band * 2 {
+                    HTTOPRIGHT
+                } else {
+                    HTTOP
+                };
+                return LRESULT(code as isize);
+            }
+            return hit;
+        }
+        WM_GETMINMAXINFO => {
+            let info = &mut *(lparam.0 as *mut MINMAXINFO);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            info.ptMinTrackSize = POINT {
+                x: scaled(dpi, MIN_WIDTH),
+                y: scaled(dpi, MIN_HEIGHT),
+            };
+            return LRESULT(0);
+        }
+        WM_SIZE => {
+            toolbar::resize();
+            browser::resize_views();
+            return LRESULT(0);
+        }
+        WM_MOVE => {
+            browser::window_moved();
+        }
+        WM_DPICHANGED => {
+            let suggested = &*(lparam.0 as *const RECT);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            return LRESULT(0);
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT => {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut paint);
+            let brush = CreateSolidBrush(toolbar::background());
+            FillRect(dc, &paint.rcPaint, brush);
+            let _ = DeleteObject(brush.into());
+            let _ = EndPaint(hwnd, &paint);
+            return LRESULT(0);
+        }
+        WM_SETFOCUS => {
+            // Activating the window (Alt+Tab, taskbar) focuses the bare window; focus
+            // moves on to the page or the address box once activation is done.
+            let _ = PostMessageW(Some(hwnd), WM_RESTORE_FOCUS, WPARAM(0), LPARAM(0));
+        }
+        WM_RESTORE_FOCUS => {
+            if GetFocus() == hwnd {
+                browser::restore_focus();
+            }
+            return LRESULT(0);
+        }
+        WM_ACTION => {
+            let action = Box::from_raw(lparam.0 as *mut browser::Action);
+            browser::perform(*action);
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            match wparam.0 {
+                SLEEP_TIMER => browser::sleep_timer(),
+                ENGINE_TIMER => engine::stop_timer(),
+                QUIT_TIMER => destroy(),
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_SETTINGCHANGE if lparam.0 != 0 => {
+            let name = PCWSTR(lparam.0 as *const u16);
+            if name
+                .to_string()
+                .is_ok_and(|name| name == "ImmersiveColorSet")
+            {
+                toolbar::config_changed();
+            }
+        }
+        WM_CLOSE => {
+            browser::shutdown();
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, message, wparam, lparam)
+}

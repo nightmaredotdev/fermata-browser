@@ -1,0 +1,1756 @@
+//! Still's toolbar, drawn natively with GDI in a child window of the main window: the
+//! address box (a standard Windows edit control), the tab strip, the settings menu and
+//! the window controls. No webview or renderer process is spent on Still's own interface.
+//!
+//! Everything runs on the UI thread. The public functions post messages to the toolbar
+//! window rather than drawing at once, so they are safe to call from any handler.
+
+use crate::state::{TabDto, HOME_URL};
+use url::Url;
+
+/// Toolbar height in logical pixels; pages are placed below it.
+pub const HEIGHT: f64 = 56.0;
+
+/// The address shown for a tab: host, path and query, or nothing for the home page.
+pub fn display_url(url: &str) -> String {
+    if url.is_empty() || url == HOME_URL {
+        return String::new();
+    }
+    let Ok(parsed) = Url::parse(url) else {
+        return url.to_owned();
+    };
+    let Some(host) = parsed.host_str() else {
+        return url.to_owned();
+    };
+    let mut text = host.to_owned();
+    if let Some(port) = parsed.port() {
+        text.push(':');
+        text.push_str(&port.to_string());
+    }
+    if parsed.path() != "/" {
+        text.push_str(parsed.path());
+    }
+    if let Some(query) = parsed.query().filter(|query| !query.is_empty()) {
+        text.push('?');
+        text.push_str(query);
+    }
+    text
+}
+
+fn tab_title(tab: &TabDto) -> &str {
+    let title = tab.title.trim();
+    if title.is_empty() {
+        "New tab"
+    } else {
+        title
+    }
+}
+
+pub use native::*;
+
+mod native {
+    use super::{display_url, tab_title, HEIGHT};
+    use crate::{
+        browser::{self, Action},
+        state::{self, Tab, TabDto},
+        window,
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        sync::atomic::{AtomicIsize, Ordering},
+    };
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_COLOR;
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{
+        COLORREF, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+    };
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetDoubleClickTime, GetKeyState, ReleaseCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
+        TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    const WM_TABS: u32 = WM_APP + 1;
+    const WM_TOAST: u32 = WM_APP + 2;
+    const WM_FOCUS_ADDRESS: u32 = WM_APP + 3;
+    const WM_THEME: u32 = WM_APP + 4;
+    const WM_SETTINGS: u32 = WM_APP + 5;
+    // Edit control messages, defined here to avoid the large Win32_UI_Controls feature.
+    const EM_GETSEL: u32 = 0x00b0;
+    const EM_SETSEL: u32 = 0x00b1;
+    const EM_REPLACESEL: u32 = 0x00c2;
+    const EM_SETMARGINS: u32 = 0x00d3;
+    const EM_GETMODIFY: u32 = 0x00b8;
+    const EM_SETCUEBANNER: u32 = 0x1501;
+    const WM_MOUSELEAVE: u32 = 0x02a3;
+    const TOAST_TIMER: usize = 1;
+    const TOAST_FOR_MS: u32 = 3200;
+    const THEMES: [(&str, &str); 3] = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+    const LIVE_TAB_PRESETS: [usize; 4] = [1, 2, 4, 8];
+
+    static TOOLBAR: AtomicIsize = AtomicIsize::new(0);
+    static ROOT: AtomicIsize = AtomicIsize::new(0);
+    static EDIT_PROC: AtomicIsize = AtomicIsize::new(0);
+
+    thread_local! {
+        static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+        static PENDING_TOAST: RefCell<Option<String>> = const { RefCell::new(None) };
+        /// Set when a key press in the address box was handled, so its character is dropped.
+        static SUPPRESS_CHAR: Cell<bool> = const { Cell::new(false) };
+        /// Set once typing has asked for the engine to warm up, until the box is left.
+        static WARM_SENT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[derive(Clone, Copy)]
+    struct Palette {
+        ink: u32,
+        muted: u32,
+        faint: u32,
+        shell: u32,
+        panel: u32,
+        active_tab: u32,
+    }
+
+    const DARK: Palette = Palette {
+        ink: 0xf1f1f1,
+        muted: 0xa9a9a9,
+        faint: 0x797979,
+        shell: 0x171717,
+        panel: 0x1d1d1d,
+        active_tab: 0x252525,
+    };
+
+    const LIGHT: Palette = Palette {
+        ink: 0x1b1b1b,
+        muted: 0x686868,
+        faint: 0x8d8d8d,
+        shell: 0xeeeeee,
+        panel: 0xffffff,
+        active_tab: 0xe4e4e4,
+    };
+
+    impl Palette {
+        fn raised(&self) -> u32 {
+            mix(self.panel, self.ink, 83)
+        }
+
+        fn stroke(&self) -> u32 {
+            mix(self.ink, self.shell, 15)
+        }
+    }
+
+    /// `percent` of `a` over `b`, like CSS `color-mix`.
+    fn mix(a: u32, b: u32, percent: u32) -> u32 {
+        let channel = |shift: u32| {
+            let (a, b) = ((a >> shift) & 0xff, (b >> shift) & 0xff);
+            ((a * percent + b * (100 - percent) + 50) / 100) << shift
+        };
+        channel(16) | channel(8) | channel(0)
+    }
+
+    fn color(rgb: u32) -> COLORREF {
+        COLORREF(((rgb >> 16) & 0xff) | (rgb & 0xff00) | ((rgb & 0xff) << 16))
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Hit {
+        None,
+        Empty,
+        Address,
+        Tab(usize),
+        Settings,
+        Minimize,
+        Maximize,
+        Close,
+    }
+
+    struct Ui {
+        hwnd: HWND,
+        edit: HWND,
+        width: i32,
+        dpi: u32,
+        address_font: HFONT,
+        address_height: i32,
+        tab_font: HFONT,
+        toast_font: HFONT,
+        palette: Palette,
+        panel_brush: HBRUSH,
+        tabs: Vec<TabDto>,
+        tab_rects: Vec<RECT>,
+        scroll: i32,
+        reveal_active: bool,
+        active_id: Option<u64>,
+        address_tab: Option<u64>,
+        focused: bool,
+        hover: Hit,
+        pressed: Hit,
+        tracking: bool,
+        toast: Option<String>,
+        last_click: Option<(i32, i32, i32)>,
+        /// Smooth shapes, drawn once at 4x and scaled down (see `cached`).
+        shapes: Vec<(Shape, HBITMAP)>,
+    }
+
+    impl Ui {
+        /// Drops the cached shapes after the theme or display scale changed.
+        fn clear_shapes(&mut self) {
+            for (_, bitmap) in self.shapes.drain(..) {
+                unsafe {
+                    let _ = DeleteObject(bitmap.into());
+                }
+            }
+        }
+    }
+
+    struct Layout {
+        pill: RECT,
+        tabs: RECT,
+        settings: RECT,
+        controls: [RECT; 3],
+        narrow: bool,
+    }
+
+    /// Runs `f` on the toolbar state. Returns `None` while the state is already in use,
+    /// so a message that arrives re-entrantly is skipped instead of panicking.
+    fn with<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        UI.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+    }
+
+    fn px(dpi: u32, value: f64) -> i32 {
+        (value * f64::from(dpi) / 96.0).round() as i32
+    }
+
+    fn layout(width: i32, dpi: u32) -> Layout {
+        let s = |value: f64| px(dpi, value);
+        let narrow = f64::from(width) * 96.0 / f64::from(dpi) <= 760.0;
+        let right = width - s(10.0);
+        let control = |index: i32| RECT {
+            left: right - s(28.0) * (3 - index),
+            top: s(14.0),
+            right: right - s(28.0) * (2 - index),
+            bottom: s(42.0),
+        };
+        let controls = [control(0), control(1), control(2)];
+        let settings = RECT {
+            left: controls[0].left - s(40.0),
+            top: s(10.0),
+            right: controls[0].left - s(4.0),
+            bottom: s(46.0),
+        };
+        let tabs_right = settings.left - s(6.0);
+        let basis = s(if narrow { 240.0 } else { 380.0 });
+        let room = tabs_right - s(6.0 + 6.0 + 48.0 + 90.0);
+        let pill_width = basis.min(room).max(s(120.0));
+        let pill = RECT {
+            left: s(6.0),
+            top: s(9.0),
+            right: s(6.0) + pill_width,
+            bottom: s(47.0),
+        };
+        let tabs = RECT {
+            left: pill.right + s(54.0),
+            top: 0,
+            right: tabs_right.max(pill.right + s(54.0)),
+            bottom: s(HEIGHT),
+        };
+        Layout {
+            pill,
+            tabs,
+            settings,
+            controls,
+            narrow,
+        }
+    }
+
+    fn inside(rect: &RECT, x: i32, y: i32) -> bool {
+        x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+    }
+
+    fn hit_at(ui: &Ui, x: i32, y: i32) -> Hit {
+        let layout = layout(ui.width, ui.dpi);
+        let [minimize, maximize, close] = &layout.controls;
+        if inside(minimize, x, y) {
+            Hit::Minimize
+        } else if inside(maximize, x, y) {
+            Hit::Maximize
+        } else if inside(close, x, y) {
+            Hit::Close
+        } else if inside(&layout.settings, x, y) {
+            Hit::Settings
+        } else if inside(&layout.pill, x, y) {
+            Hit::Address
+        } else if x >= layout.tabs.left && x < layout.tabs.right {
+            ui.tab_rects
+                .iter()
+                .position(|rect| inside(rect, x, y))
+                .map_or(Hit::Empty, Hit::Tab)
+        } else {
+            Hit::Empty
+        }
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    fn configured_theme() -> String {
+        state::with(|browser| browser.config.appearance.theme.clone()).unwrap_or_default()
+    }
+
+    fn palette_for(theme: &str) -> Palette {
+        match theme {
+            "light" => LIGHT,
+            "dark" => DARK,
+            _ if system_uses_light_theme() => LIGHT,
+            _ => DARK,
+        }
+    }
+
+    fn system_uses_light_theme() -> bool {
+        let mut value = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(std::ptr::from_mut(&mut value).cast()),
+                Some(&mut size),
+            )
+        };
+        result == ERROR_SUCCESS && value != 0
+    }
+
+    fn hwnd_of(handle: &AtomicIsize) -> Option<HWND> {
+        let value = handle.load(Ordering::Acquire);
+        (value != 0).then_some(HWND(value as *mut _))
+    }
+
+    fn post(message: u32) {
+        if let Some(hwnd) = hwnd_of(&TOOLBAR) {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    /// Shows the current tabs and address.
+    pub fn refresh() {
+        post(WM_TABS);
+    }
+
+    /// Shows a short message in the toolbar.
+    pub fn toast(message: &str) {
+        PENDING_TOAST.with(|pending| *pending.borrow_mut() = Some(message.to_owned()));
+        post(WM_TOAST);
+    }
+
+    /// Moves keyboard focus to the address box and selects its text.
+    pub fn focus_address() {
+        post(WM_FOCUS_ADDRESS);
+    }
+
+    /// Opens the settings menu under its icon.
+    pub fn show_settings() {
+        post(WM_SETTINGS);
+    }
+
+    /// Re-reads the theme after the preferences or the system theme changed.
+    pub fn config_changed() {
+        post(WM_THEME);
+    }
+
+    /// Hides the toolbar while a page is fullscreen.
+    pub fn set_visible(visible: bool) {
+        if let Some(hwnd) = hwnd_of(&TOOLBAR) {
+            unsafe {
+                let _ = ShowWindowAsync(hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
+            }
+        }
+    }
+
+    /// The toolbar height in physical pixels at the window's display scale.
+    pub fn height_px() -> i32 {
+        hwnd_of(&ROOT).map_or(56, |root| px(unsafe { GetDpiForWindow(root) }, HEIGHT))
+    }
+
+    fn shell() -> u32 {
+        with(|ui| ui.palette.shell).unwrap_or(palette_for(&configured_theme()).shell)
+    }
+
+    /// The window color behind the toolbar, which is all an empty tab shows.
+    pub fn background() -> COLORREF {
+        color(shell())
+    }
+
+    /// What a new tab view shows before its page paints.
+    pub fn view_background() -> COREWEBVIEW2_COLOR {
+        let rgb = shell();
+        COREWEBVIEW2_COLOR {
+            A: 255,
+            R: (rgb >> 16) as u8,
+            G: (rgb >> 8) as u8,
+            B: rgb as u8,
+        }
+    }
+
+    /// Keeps the toolbar as wide as the window.
+    pub fn resize() {
+        let (Some(hwnd), Some(root)) = (hwnd_of(&TOOLBAR), hwnd_of(&ROOT)) else {
+            return;
+        };
+        unsafe {
+            let mut client = RECT::default();
+            if GetClientRect(root, &mut client).is_err() {
+                return;
+            }
+            let height = px(GetDpiForWindow(hwnd), HEIGHT);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                client.right,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Creates the toolbar inside the main window.
+    pub fn create(root: HWND) -> Result<(), String> {
+        unsafe {
+            let instance = HINSTANCE(
+                GetModuleHandleW(None)
+                    .map_err(|error| format!("Could not read the module handle: {error}"))?
+                    .0,
+            );
+            let class = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(toolbar_proc),
+                hInstance: instance,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                lpszClassName: w!("StillToolbar"),
+                ..Default::default()
+            };
+            RegisterClassW(&class);
+
+            let dpi = GetDpiForWindow(root);
+            let mut client = RECT::default();
+            let _ = GetClientRect(root, &mut client);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("StillToolbar"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                0,
+                0,
+                client.right,
+                px(dpi, HEIGHT),
+                Some(root),
+                None,
+                Some(instance),
+                None,
+            )
+            .map_err(|error| format!("Could not create the toolbar: {error}"))?;
+            let edit = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                None,
+                Some(instance),
+                None,
+            )
+            .map_err(|error| format!("Could not create the address box: {error}"))?;
+            EDIT_PROC.store(
+                SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize),
+                Ordering::Release,
+            );
+
+            let palette = palette_for(&configured_theme());
+            let ui = Ui {
+                hwnd,
+                edit,
+                width: client.right,
+                dpi,
+                address_font: HFONT::default(),
+                address_height: 0,
+                tab_font: HFONT::default(),
+                toast_font: HFONT::default(),
+                palette,
+                panel_brush: CreateSolidBrush(color(palette.panel)),
+                tabs: Vec::new(),
+                tab_rects: Vec::new(),
+                scroll: 0,
+                reveal_active: false,
+                active_id: None,
+                address_tab: None,
+                focused: false,
+                hover: Hit::None,
+                pressed: Hit::None,
+                tracking: false,
+                toast: None,
+                last_click: None,
+                shapes: Vec::new(),
+            };
+            UI.with(|cell| *cell.borrow_mut() = Some(ui));
+            TOOLBAR.store(hwnd.0 as isize, Ordering::Release);
+            ROOT.store(root.0 as isize, Ordering::Release);
+
+            apply_fonts();
+            let cue = HSTRING::from("Search");
+            SendMessageW(
+                edit,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(cue.as_ptr() as isize)),
+            );
+        }
+        Ok(())
+    }
+
+    unsafe fn font(dpi: u32, size: f64, weight: u32) -> HFONT {
+        CreateFontW(
+            -px(dpi, size),
+            0,
+            0,
+            0,
+            weight as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        )
+    }
+
+    /// Creates the fonts for the current DPI and hands the address font to the edit box.
+    unsafe fn apply_fonts() {
+        let Some((edit, address_font)) = with(|ui| {
+            for old in [ui.address_font, ui.tab_font, ui.toast_font] {
+                if !old.is_invalid() {
+                    let _ = DeleteObject(old.into());
+                }
+            }
+            ui.address_font = font(ui.dpi, 14.56, FW_NORMAL.0);
+            ui.tab_font = font(ui.dpi, 13.0, FW_SEMIBOLD.0);
+            ui.toast_font = font(ui.dpi, 11.0, FW_NORMAL.0);
+            let dc = GetDC(Some(ui.hwnd));
+            let previous = SelectObject(dc, ui.address_font.into());
+            let mut metrics = TEXTMETRICW::default();
+            let _ = GetTextMetricsW(dc, &mut metrics);
+            SelectObject(dc, previous);
+            ReleaseDC(Some(ui.hwnd), dc);
+            ui.address_height = metrics.tmHeight;
+            (ui.edit, ui.address_font)
+        }) else {
+            return;
+        };
+        SendMessageW(
+            edit,
+            WM_SETFONT,
+            Some(WPARAM(address_font.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        SendMessageW(
+            edit,
+            EM_SETMARGINS,
+            Some(WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize)),
+            Some(LPARAM(0)),
+        );
+        place_edit();
+    }
+
+    /// Centers the edit box inside the address pill.
+    unsafe fn place_edit() {
+        let Some((edit, rect)) = with(|ui| {
+            let pill = layout(ui.width, ui.dpi).pill;
+            let inset = px(ui.dpi, 13.0);
+            let top = (pill.top + pill.bottom - ui.address_height) / 2;
+            let rect = RECT {
+                left: pill.left + inset,
+                top,
+                right: (pill.right - inset).max(pill.left + inset + 1),
+                bottom: top + ui.address_height,
+            };
+            (ui.edit, rect)
+        }) else {
+            return;
+        };
+        let _ = SetWindowPos(
+            edit,
+            None,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+
+    unsafe fn invalidate(hwnd: HWND) {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+
+    unsafe extern "system" fn toolbar_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let x = (lparam.0 & 0xffff) as u16 as i16 as i32;
+        let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
+        match message {
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => {
+                paint(hwnd);
+                return LRESULT(0);
+            }
+            WM_SIZE => {
+                with(|ui| ui.width = x.max(0));
+                place_edit();
+            }
+            WM_NCHITTEST => {
+                // The top edge resizes the window, which has no frame above the toolbar.
+                let mut point = POINT { x, y };
+                let _ = ScreenToClient(hwnd, &mut point);
+                let dpi = GetDpiForWindow(hwnd);
+                if point.y < window::resize_band(dpi)
+                    && !window::is_maximized()
+                    && !window::is_fullscreen()
+                {
+                    return LRESULT(HTTRANSPARENT as isize);
+                }
+                return LRESULT(HTCLIENT as isize);
+            }
+            WM_DPICHANGED_AFTERPARENT => {
+                with(|ui| {
+                    ui.dpi = GetDpiForWindow(hwnd);
+                    ui.clear_shapes();
+                });
+                apply_fonts();
+                invalidate(hwnd);
+            }
+            WM_CTLCOLOREDIT => {
+                if let Some((palette, brush)) = with(|ui| (ui.palette, ui.panel_brush)) {
+                    let dc = HDC(wparam.0 as *mut _);
+                    SetTextColor(dc, color(palette.ink));
+                    SetBkColor(dc, color(palette.panel));
+                    return LRESULT(brush.0 as isize);
+                }
+            }
+            WM_COMMAND => {
+                match ((wparam.0 >> 16) & 0xffff) as u32 {
+                    EN_SETFOCUS => {
+                        with(|ui| ui.focused = true);
+                        WARM_SENT.set(false);
+                        invalidate(hwnd);
+                    }
+                    EN_KILLFOCUS => {
+                        with(|ui| ui.focused = false);
+                        restore_address();
+                        // Leaving the box without opening a page drops the warmed-up view.
+                        browser::run(Action::CoolDown);
+                        invalidate(hwnd);
+                    }
+                    _ => {}
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                mouse_move(hwnd, x, y);
+                return LRESULT(0);
+            }
+            WM_MOUSELEAVE => {
+                with(|ui| {
+                    ui.tracking = false;
+                    ui.hover = Hit::None;
+                });
+                invalidate(hwnd);
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                left_down(x, y);
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                left_up(hwnd, x, y);
+                return LRESULT(0);
+            }
+            WM_MBUTTONDOWN => {
+                let tab = with(|ui| match hit_at(ui, x, y) {
+                    Hit::Tab(index) => ui.tabs.get(index).map(|tab| tab.id),
+                    _ => None,
+                })
+                .flatten();
+                if let Some(id) = tab {
+                    browser::run(Action::Close(id));
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
+                with(|ui| ui.scroll -= delta * px(ui.dpi, 100.0) / WHEEL_DELTA as i32);
+                invalidate(hwnd);
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == TOAST_TIMER => {
+                let _ = KillTimer(Some(hwnd), TOAST_TIMER);
+                with(|ui| ui.toast = None);
+                invalidate(hwnd);
+                return LRESULT(0);
+            }
+            WM_TABS => {
+                refresh_tabs(hwnd);
+                return LRESULT(0);
+            }
+            WM_TOAST => {
+                let text = PENDING_TOAST.with(|pending| pending.borrow_mut().take());
+                if let Some(text) = text {
+                    with(|ui| ui.toast = Some(text));
+                    SetTimer(Some(hwnd), TOAST_TIMER, TOAST_FOR_MS, None);
+                    invalidate(hwnd);
+                }
+                return LRESULT(0);
+            }
+            WM_FOCUS_ADDRESS => {
+                if let Some(edit) = with(|ui| ui.edit) {
+                    let _ = SetFocus(Some(edit));
+                    SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                }
+                return LRESULT(0);
+            }
+            WM_THEME => {
+                let palette = palette_for(&configured_theme());
+                if let Some(edit) = with(|ui| {
+                    ui.palette = palette;
+                    ui.clear_shapes();
+                    let _ = DeleteObject(ui.panel_brush.into());
+                    ui.panel_brush = CreateSolidBrush(color(palette.panel));
+                    ui.edit
+                }) {
+                    let _ = InvalidateRect(Some(edit), None, true);
+                }
+                invalidate(hwnd);
+                window::repaint();
+                return LRESULT(0);
+            }
+            WM_SETTINGS => {
+                show_settings_menu(hwnd);
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, message, wparam, lparam)
+    }
+
+    unsafe fn mouse_move(hwnd: HWND, x: i32, y: i32) {
+        let Some((changed, start_tracking)) = with(|ui| {
+            let hit = hit_at(ui, x, y);
+            let changed = hit != ui.hover;
+            ui.hover = hit;
+            let start_tracking = !ui.tracking;
+            ui.tracking = true;
+            (changed, start_tracking)
+        }) else {
+            return;
+        };
+        if start_tracking {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut track);
+        }
+        if changed {
+            invalidate(hwnd);
+        }
+    }
+
+    unsafe fn left_down(x: i32, y: i32) {
+        let Some((hit, double, edit)) = with(|ui| {
+            let hit = hit_at(ui, x, y);
+            ui.pressed = hit;
+            let now = GetMessageTime();
+            let double = hit == Hit::Empty
+                && ui.last_click.is_some_and(|(time, last_x, last_y)| {
+                    now.wrapping_sub(time) as u32 <= GetDoubleClickTime()
+                        && (x - last_x).abs() * 2 <= GetSystemMetrics(SM_CXDOUBLECLK)
+                        && (y - last_y).abs() * 2 <= GetSystemMetrics(SM_CYDOUBLECLK)
+                });
+            ui.last_click = (hit == Hit::Empty && !double).then_some((now, x, y));
+            (hit, double, ui.edit)
+        }) else {
+            return;
+        };
+        match hit {
+            // Double-clicking empty toolbar space opens a tab; a single press drags the window.
+            Hit::Empty if double => browser::run(Action::NewTab),
+            Hit::Empty => {
+                let (Some(root), mut point) = (hwnd_of(&ROOT), POINT::default()) else {
+                    return;
+                };
+                if GetCursorPos(&mut point).is_ok() {
+                    let _ = ReleaseCapture();
+                    let packed = ((point.y as u16 as isize) << 16) | point.x as u16 as isize;
+                    let _ = PostMessageW(
+                        Some(root),
+                        WM_NCLBUTTONDOWN,
+                        WPARAM(HTCAPTION as usize),
+                        LPARAM(packed),
+                    );
+                }
+            }
+            Hit::Address => {
+                let _ = SetFocus(Some(edit));
+            }
+            _ => {}
+        }
+    }
+
+    unsafe fn left_up(hwnd: HWND, x: i32, y: i32) {
+        let Some((hit, tab)) = with(|ui| {
+            let hit = hit_at(ui, x, y);
+            let pressed = std::mem::replace(&mut ui.pressed, Hit::None);
+            let tab = match hit {
+                Hit::Tab(index) => ui.tabs.get(index).map(|tab| tab.id),
+                _ => None,
+            };
+            (if hit == pressed { hit } else { Hit::None }, tab)
+        }) else {
+            return;
+        };
+        match hit {
+            Hit::Tab(_) => {
+                if let Some(id) = tab {
+                    browser::run(Action::Activate(id));
+                }
+            }
+            Hit::Settings => show_settings_menu(hwnd),
+            Hit::Minimize => window::minimize(),
+            Hit::Maximize => window::toggle_maximize(),
+            Hit::Close => window::close(),
+            _ => {}
+        }
+    }
+
+    unsafe fn refresh_tabs(hwnd: HWND) {
+        let Some(tabs) =
+            state::with(|browser| browser.tabs.iter().map(Tab::dto).collect::<Vec<_>>())
+        else {
+            return;
+        };
+        // Whether the address box holds text the user typed, which a page update must
+        // not overwrite. Showing an address clears the flag.
+        let typed = with(|ui| ui.edit)
+            .is_some_and(|edit| SendMessageW(edit, EM_GETMODIFY, None, None).0 != 0);
+        let update = with(|ui| {
+            let active = tabs.iter().find(|tab| tab.active);
+            let active_id = active.map(|tab| tab.id);
+            let address = display_url(active.map_or("", |tab| tab.url.as_str()));
+            if active_id != ui.active_id {
+                ui.reveal_active = true;
+                ui.active_id = active_id;
+            }
+            // Typed text is kept until the active tab changes, since it belonged to that tab.
+            let switched = active_id != ui.address_tab;
+            ui.address_tab = active_id;
+            let text = (switched || !ui.focused || !typed).then_some(address);
+            ui.tabs = tabs;
+            (ui.edit, text)
+        });
+        if let Some((edit, Some(text))) = update {
+            set_edit_text(edit, &text);
+        }
+        invalidate(hwnd);
+    }
+
+    /// Shows the active tab's address again, dropping anything typed.
+    unsafe fn restore_address() {
+        let Some((edit, text)) = with(|ui| {
+            let url = ui
+                .tabs
+                .iter()
+                .find(|tab| tab.active)
+                .map_or("", |tab| tab.url.as_str());
+            (ui.edit, display_url(url))
+        }) else {
+            return;
+        };
+        set_edit_text(edit, &text);
+    }
+
+    unsafe fn edit_text(edit: HWND) -> String {
+        let length = GetWindowTextLengthW(edit).max(0) as usize;
+        let mut buffer = vec![0u16; length + 1];
+        let copied = GetWindowTextW(edit, &mut buffer).max(0) as usize;
+        String::from_utf16_lossy(&buffer[..copied])
+    }
+
+    unsafe fn set_edit_text(edit: HWND, text: &str) {
+        if edit_text(edit) != text {
+            let _ = SetWindowTextW(edit, &HSTRING::from(text));
+        }
+    }
+
+    unsafe extern "system" fn edit_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let previous: WNDPROC = std::mem::transmute(EDIT_PROC.load(Ordering::Acquire));
+        match message {
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let handled = handle_key(hwnd, wparam.0 as u32);
+                SUPPRESS_CHAR.set(handled);
+                if handled {
+                    return LRESULT(0);
+                }
+            }
+            // Enter, Escape, Ctrl+A, Ctrl+Enter and Ctrl+Backspace would otherwise beep
+            // or insert a control character.
+            WM_CHAR | WM_SYSCHAR
+                if SUPPRESS_CHAR.replace(false)
+                    || matches!(wparam.0, 0x01 | 0x0a | 0x0d | 0x1b | 0x7f) =>
+            {
+                return LRESULT(0);
+            }
+            WM_CHAR if wparam.0 >= 0x20 => warm_up(),
+            WM_PASTE => warm_up(),
+            _ => {}
+        }
+        CallWindowProcW(previous, hwnd, message, wparam, lparam)
+    }
+
+    /// The first character typed in an empty tab starts the engine, so the page can
+    /// open without waiting for it when Enter is pressed.
+    fn warm_up() {
+        if !WARM_SENT.replace(true) {
+            browser::run(Action::WarmUp);
+        }
+    }
+
+    unsafe fn handle_key(edit: HWND, key: u32) -> bool {
+        if let Some(action) = crate::privacy::forwarded_shortcut(key) {
+            browser::shortcut(action);
+            return true;
+        }
+        let ctrl = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
+        if key == u32::from(VK_RETURN.0) {
+            browser::run(Action::Navigate(edit_text(edit)));
+        } else if key == u32::from(VK_ESCAPE.0) {
+            // Leaves the address box, restores the address and returns to the page.
+            restore_address();
+            WARM_SENT.set(false);
+            browser::run(Action::CoolDown);
+            browser::run(Action::FocusPage);
+        } else if ctrl && key == u32::from(b'A') {
+            SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        } else if ctrl && key == u32::from(VK_BACK.0) {
+            delete_word(edit);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Ctrl+Backspace: deletes the selection, or the word before the caret.
+    unsafe fn delete_word(edit: HWND) {
+        let (mut start, mut end) = (0u32, 0u32);
+        SendMessageW(
+            edit,
+            EM_GETSEL,
+            Some(WPARAM(std::ptr::from_mut(&mut start) as usize)),
+            Some(LPARAM(std::ptr::from_mut(&mut end) as isize)),
+        );
+        if start == end {
+            let text: Vec<u16> = edit_text(edit).encode_utf16().collect();
+            let separator = |unit: u16| {
+                char::from_u32(u32::from(unit))
+                    .is_some_and(|c| c.is_whitespace() || "/.?&=:-_#".contains(c))
+            };
+            let mut index = (start as usize).min(text.len());
+            while index > 0 && separator(text[index - 1]) {
+                index -= 1;
+            }
+            while index > 0 && !separator(text[index - 1]) {
+                index -= 1;
+            }
+            SendMessageW(
+                edit,
+                EM_SETSEL,
+                Some(WPARAM(index)),
+                Some(LPARAM(start as isize)),
+            );
+        }
+        let empty = [0u16];
+        SendMessageW(
+            edit,
+            EM_REPLACESEL,
+            Some(WPARAM(1)),
+            Some(LPARAM(empty.as_ptr() as isize)),
+        );
+    }
+
+    /// The settings menu: theme, tabs kept in RAM, reduced motion, blocking and software
+    /// rendering. Each choice is saved at once.
+    unsafe fn show_settings_menu(hwnd: HWND) {
+        let Some(mut config) = state::with(|browser| browser.config.clone()) else {
+            return;
+        };
+        let (Some(anchor), Some(root)) =
+            (with(|ui| layout(ui.width, ui.dpi).settings), hwnd_of(&ROOT))
+        else {
+            return;
+        };
+        let (Ok(menu), Ok(themes), Ok(live_tabs)) =
+            (CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu())
+        else {
+            return;
+        };
+        let item = |checked: bool| {
+            if checked {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            }
+        };
+        for (index, (value, label)) in THEMES.iter().enumerate() {
+            let _ = AppendMenuW(
+                themes,
+                item(config.appearance.theme == *value),
+                1 + index,
+                &HSTRING::from(*label),
+            );
+        }
+        let current = config.performance.max_live_tabs;
+        let mut counts = LIVE_TAB_PRESETS.to_vec();
+        if !counts.contains(&current) {
+            counts.push(current);
+            counts.sort_unstable();
+        }
+        for count in counts {
+            let label = format!("{count} tab{}", if count == 1 { "" } else { "s" });
+            let _ = AppendMenuW(
+                live_tabs,
+                item(count == current),
+                10 + count,
+                &HSTRING::from(label),
+            );
+        }
+        let _ = AppendMenuW(menu, MF_POPUP, themes.0 as usize, w!("Theme"));
+        let _ = AppendMenuW(menu, MF_POPUP, live_tabs.0 as usize, w!("Tabs kept in RAM"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            item(config.webpage.reduce_motion),
+            30,
+            w!("Reduce webpage motion"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            item(config.privacy.aggressive_ad_tracker_blocking),
+            31,
+            w!("Block ads, trackers && third-party cookies"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            item(config.performance.software_rendering),
+            32,
+            w!("Software rendering (less RAM, more CPU)"),
+        );
+
+        let mut point = POINT {
+            x: anchor.right,
+            y: anchor.bottom,
+        };
+        let _ = ClientToScreen(hwnd, &mut point);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTALIGN,
+            point.x,
+            point.y,
+            None,
+            root,
+            None,
+        )
+        .0 as usize;
+        let _ = DestroyMenu(menu);
+
+        match command {
+            1..=3 => config.appearance.theme = THEMES[command - 1].0.into(),
+            11..=22 => config.performance.max_live_tabs = command - 10,
+            30 => config.webpage.reduce_motion = !config.webpage.reduce_motion,
+            31 => {
+                config.privacy.aggressive_ad_tracker_blocking =
+                    !config.privacy.aggressive_ad_tracker_blocking
+            }
+            32 => config.performance.software_rendering = !config.performance.software_rendering,
+            _ => return,
+        }
+        browser::run(Action::Preferences(Box::new(config)));
+    }
+
+    unsafe fn paint(hwnd: HWND) {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = BeginPaint(hwnd, &mut paint);
+        let mut client = RECT::default();
+        let _ = GetClientRect(hwnd, &mut client);
+        let (width, height) = (client.right, client.bottom);
+        if width > 0 && height > 0 {
+            // Drawn off-screen first, so the toolbar never flickers.
+            let buffer = CreateCompatibleDC(Some(dc));
+            let bitmap = CreateCompatibleBitmap(dc, width, height);
+            let previous = SelectObject(buffer, bitmap.into());
+            with(|ui| draw(ui, buffer, width, height));
+            let _ = BitBlt(dc, 0, 0, width, height, Some(buffer), 0, 0, SRCCOPY);
+            SelectObject(buffer, previous);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(buffer);
+        }
+        let _ = EndPaint(hwnd, &paint);
+    }
+
+    unsafe fn fill(dc: HDC, rect: RECT, rgb: u32) {
+        let brush = CreateSolidBrush(color(rgb));
+        FillRect(dc, &rect, brush);
+        let _ = DeleteObject(brush.into());
+    }
+
+    /// Shapes are drawn at this many times their size and scaled down, since GDI cannot
+    /// smooth edges itself.
+    const SUPERSAMPLE: i32 = 4;
+
+    /// A cached smooth shape. Colors are part of the key since the bitmaps are opaque.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Shape {
+        /// The two ends of a rounded rectangle: a `2 * radius` wide rounded rectangle
+        /// whose halves become the left and right ends.
+        Ends {
+            radius: i32,
+            height: i32,
+            fill: u32,
+            outline: (u32, i32),
+            background: u32,
+        },
+        /// The ends of the focused address pill inside its focus ring.
+        RingEnds {
+            radius: i32,
+            height: i32,
+            inset: i32,
+            ring: u32,
+            fill: u32,
+            outline: (u32, i32),
+            background: u32,
+        },
+        Circle {
+            size: i32,
+            fill: u32,
+            outline: (u32, i32),
+            background: u32,
+        },
+    }
+
+    /// Returns the bitmap for `shape`, drawing it the first time: `draw` paints it at
+    /// `SUPERSAMPLE` times the size, then it is scaled down with averaging.
+    unsafe fn cached(
+        ui: &mut Ui,
+        dc: HDC,
+        shape: Shape,
+        size: (i32, i32),
+        background: u32,
+        draw: impl FnOnce(HDC),
+    ) -> HBITMAP {
+        if let Some((_, bitmap)) = ui.shapes.iter().find(|(key, _)| *key == shape) {
+            return *bitmap;
+        }
+        let (width, height) = size;
+        let big = CreateCompatibleDC(Some(dc));
+        let big_bitmap = CreateCompatibleBitmap(dc, width * SUPERSAMPLE, height * SUPERSAMPLE);
+        let previous_big = SelectObject(big, big_bitmap.into());
+        fill(
+            big,
+            RECT {
+                left: 0,
+                top: 0,
+                right: width * SUPERSAMPLE,
+                bottom: height * SUPERSAMPLE,
+            },
+            background,
+        );
+        draw(big);
+        let small = CreateCompatibleDC(Some(dc));
+        let bitmap = CreateCompatibleBitmap(dc, width, height);
+        let previous_small = SelectObject(small, bitmap.into());
+        SetStretchBltMode(small, HALFTONE);
+        let _ = SetBrushOrgEx(small, 0, 0, None);
+        let _ = StretchBlt(
+            small,
+            0,
+            0,
+            width,
+            height,
+            Some(big),
+            0,
+            0,
+            width * SUPERSAMPLE,
+            height * SUPERSAMPLE,
+            SRCCOPY,
+        );
+        SelectObject(small, previous_small);
+        let _ = DeleteDC(small);
+        SelectObject(big, previous_big);
+        let _ = DeleteObject(big_bitmap.into());
+        let _ = DeleteDC(big);
+        ui.shapes.push((shape, bitmap));
+        bitmap
+    }
+
+    /// Copies part of a cached bitmap: `source` is (x, y, width, height) in the bitmap.
+    unsafe fn blit(dc: HDC, bitmap: HBITMAP, source: (i32, i32, i32, i32), x: i32, y: i32) {
+        let memory = CreateCompatibleDC(Some(dc));
+        let previous = SelectObject(memory, bitmap.into());
+        let (source_x, source_y, width, height) = source;
+        let _ = BitBlt(
+            dc,
+            x,
+            y,
+            width,
+            height,
+            Some(memory),
+            source_x,
+            source_y,
+            SRCCOPY,
+        );
+        SelectObject(memory, previous);
+        let _ = DeleteDC(memory);
+    }
+
+    /// Selects a brush for `fill` and a pen drawn inside the shape's edge for `outline`
+    /// (color, width), or no pen, then runs `draw`.
+    unsafe fn with_tools(dc: HDC, fill: u32, outline: (u32, i32), draw: impl FnOnce()) {
+        let brush = CreateSolidBrush(color(fill));
+        let pen = if outline.1 > 0 {
+            CreatePen(PS_INSIDEFRAME, outline.1, color(outline.0))
+        } else {
+            HPEN(GetStockObject(NULL_PEN).0)
+        };
+        let previous_brush = SelectObject(dc, brush.into());
+        let previous_pen = SelectObject(dc, pen.into());
+        draw();
+        SelectObject(dc, previous_brush);
+        SelectObject(dc, previous_pen);
+        let _ = DeleteObject(brush.into());
+        if outline.1 > 0 {
+            let _ = DeleteObject(pen.into());
+        }
+    }
+
+    /// A smooth rounded rectangle of any width: cached ends with a plain middle.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn rounded(
+        ui: &mut Ui,
+        dc: HDC,
+        rect: RECT,
+        radius: i32,
+        fill_color: u32,
+        outline: Option<(u32, i32)>,
+        background: u32,
+    ) {
+        let height = rect.bottom - rect.top;
+        let radius = radius
+            .min(height / 2)
+            .min((rect.right - rect.left) / 2)
+            .max(1);
+        let outline = outline.unwrap_or((fill_color, 0));
+        let shape = Shape::Ends {
+            radius,
+            height,
+            fill: fill_color,
+            outline,
+            background,
+        };
+        let bitmap = cached(ui, dc, shape, (radius * 2, height), background, |big| {
+            let scale = SUPERSAMPLE;
+            with_tools(big, fill_color, (outline.0, outline.1 * scale), || {
+                let _ = RoundRect(
+                    big,
+                    0,
+                    0,
+                    radius * 2 * scale + 1,
+                    height * scale + 1,
+                    radius * 2 * scale,
+                    radius * 2 * scale,
+                );
+            });
+        });
+        blit(dc, bitmap, (0, 0, radius, height), rect.left, rect.top);
+        blit(
+            dc,
+            bitmap,
+            (radius, 0, radius, height),
+            rect.right - radius,
+            rect.top,
+        );
+        let middle = RECT {
+            left: rect.left + radius,
+            right: rect.right - radius,
+            ..rect
+        };
+        if middle.right > middle.left {
+            fill(dc, middle, fill_color);
+            if outline.1 > 0 {
+                fill(
+                    dc,
+                    RECT {
+                        bottom: middle.top + outline.1,
+                        ..middle
+                    },
+                    outline.0,
+                );
+                fill(
+                    dc,
+                    RECT {
+                        top: middle.bottom - outline.1,
+                        ..middle
+                    },
+                    outline.0,
+                );
+            }
+        }
+    }
+
+    /// The focused address pill: `pill` with `outline`, inside a ring `inset` pixels
+    /// wide. Both are cached together, since the ring curves away from the pill's
+    /// corners.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn ringed(
+        ui: &mut Ui,
+        dc: HDC,
+        pill: RECT,
+        inset: i32,
+        ring_color: u32,
+        fill_color: u32,
+        outline: (u32, i32),
+        background: u32,
+    ) {
+        let ring = RECT {
+            left: pill.left - inset,
+            top: pill.top - inset,
+            right: pill.right + inset,
+            bottom: pill.bottom + inset,
+        };
+        let height = ring.bottom - ring.top;
+        let radius = height / 2;
+        let inner = radius - inset;
+        let shape = Shape::RingEnds {
+            radius,
+            height,
+            inset,
+            ring: ring_color,
+            fill: fill_color,
+            outline,
+            background,
+        };
+        let bitmap = cached(ui, dc, shape, (radius * 2, height), background, |big| {
+            let k = SUPERSAMPLE;
+            with_tools(big, ring_color, (ring_color, 0), || {
+                let _ = RoundRect(
+                    big,
+                    0,
+                    0,
+                    radius * 2 * k + 1,
+                    height * k + 1,
+                    radius * 2 * k,
+                    radius * 2 * k,
+                );
+            });
+            with_tools(big, fill_color, (outline.0, outline.1 * k), || {
+                let _ = RoundRect(
+                    big,
+                    inset * k,
+                    inset * k,
+                    (inset + inner * 2) * k + 1,
+                    (height - inset) * k + 1,
+                    inner * 2 * k,
+                    inner * 2 * k,
+                );
+            });
+        });
+        blit(dc, bitmap, (0, 0, radius, height), ring.left, ring.top);
+        blit(
+            dc,
+            bitmap,
+            (radius, 0, radius, height),
+            ring.right - radius,
+            ring.top,
+        );
+        let middle = RECT {
+            left: ring.left + radius,
+            right: ring.right - radius,
+            ..ring
+        };
+        if middle.right > middle.left {
+            fill(dc, middle, ring_color);
+            let inside = RECT {
+                top: pill.top,
+                bottom: pill.bottom,
+                ..middle
+            };
+            fill(dc, inside, fill_color);
+            fill(
+                dc,
+                RECT {
+                    bottom: inside.top + outline.1,
+                    ..inside
+                },
+                outline.0,
+            );
+            fill(
+                dc,
+                RECT {
+                    top: inside.bottom - outline.1,
+                    ..inside
+                },
+                outline.0,
+            );
+        }
+    }
+
+    /// A smooth circle `size` pixels across, centered on (`x`, `y`).
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn circle(
+        ui: &mut Ui,
+        dc: HDC,
+        x: i32,
+        y: i32,
+        size: i32,
+        fill_color: u32,
+        outline: Option<(u32, i32)>,
+        background: u32,
+    ) {
+        let size = size.max(2);
+        let outline = outline.unwrap_or((fill_color, 0));
+        let shape = Shape::Circle {
+            size,
+            fill: fill_color,
+            outline,
+            background,
+        };
+        let bitmap = cached(ui, dc, shape, (size, size), background, |big| {
+            let scale = SUPERSAMPLE;
+            with_tools(big, fill_color, (outline.0, outline.1 * scale), || {
+                let _ = Ellipse(big, 0, 0, size * scale + 1, size * scale + 1);
+            });
+        });
+        blit(dc, bitmap, (0, 0, size, size), x - size / 2, y - size / 2);
+    }
+
+    unsafe fn text(dc: HDC, value: &str, mut rect: RECT, rgb: u32) {
+        SetTextColor(dc, color(rgb));
+        let mut value = wide(value);
+        DrawTextW(
+            dc,
+            &mut value,
+            &mut rect,
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+    }
+
+    unsafe fn text_width(dc: HDC, value: &str) -> i32 {
+        let mut size = SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &wide(value), &mut size);
+        size.cx
+    }
+
+    /// The settings icon: three vertical dots, on a plate while hovered.
+    unsafe fn settings_icon(ui: &mut Ui, dc: HDC, rect: RECT, hovered: bool) {
+        let palette = ui.palette;
+        let dpi = ui.dpi;
+        let s = |value: f64| px(dpi, value);
+        let ink = if hovered { palette.ink } else { palette.muted };
+        let mut background = palette.shell;
+        if hovered {
+            background = mix(palette.ink, palette.shell, 8);
+            rounded(ui, dc, rect, s(9.0), background, None, palette.shell);
+        }
+        let x = (rect.left + rect.right) / 2;
+        let y = (rect.top + rect.bottom) / 2;
+        for offset in [-s(6.0), 0, s(6.0)] {
+            circle(ui, dc, x, y + offset, s(4.0), ink, None, background);
+        }
+    }
+
+    unsafe fn draw(ui: &mut Ui, dc: HDC, width: i32, height: i32) {
+        let palette = ui.palette;
+        let dpi = ui.dpi;
+        let s = |value: f64| px(dpi, value);
+        let layout = layout(width, dpi);
+        let line = s(1.0).max(1);
+        SetBkMode(dc, TRANSPARENT);
+
+        fill(
+            dc,
+            RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            },
+            palette.shell,
+        );
+        fill(
+            dc,
+            RECT {
+                left: 0,
+                top: height - line,
+                right: width,
+                bottom: height,
+            },
+            palette.stroke(),
+        );
+
+        // Address pill, with a ring while the address box has focus.
+        if ui.focused {
+            let ring_color = mix(palette.ink, palette.shell, 13);
+            let border = mix(palette.ink, palette.stroke(), 65);
+            ringed(
+                ui,
+                dc,
+                layout.pill,
+                s(3.0),
+                ring_color,
+                palette.panel,
+                (border, line),
+                palette.shell,
+            );
+        } else {
+            rounded(
+                ui,
+                dc,
+                layout.pill,
+                s(18.0),
+                palette.panel,
+                None,
+                palette.shell,
+            );
+        }
+
+        draw_tabs(ui, dc, &layout);
+        settings_icon(ui, dc, layout.settings, ui.hover == Hit::Settings);
+
+        // Window controls: three outlined circles, filled on hover.
+        for (rect, hit) in layout
+            .controls
+            .iter()
+            .zip([Hit::Minimize, Hit::Maximize, Hit::Close])
+        {
+            let fill_color = if ui.hover == hit {
+                palette.faint
+            } else {
+                palette.shell
+            };
+            circle(
+                ui,
+                dc,
+                (rect.left + rect.right) / 2,
+                (rect.top + rect.bottom) / 2,
+                s(16.0),
+                fill_color,
+                Some((palette.faint, s(1.5).max(1))),
+                palette.shell,
+            );
+        }
+
+        // Messages such as download progress, centered over the tab strip.
+        if let Some(message) = ui.toast.clone() {
+            SelectObject(dc, ui.toast_font.into());
+            let area = layout.tabs.right - layout.tabs.left;
+            let max = (area - s(32.0)).min(s(420.0)).max(s(80.0));
+            let toast_width = (text_width(dc, &message) + s(28.0) + 2 * line).min(max);
+            let left = (layout.tabs.left + layout.tabs.right - toast_width) / 2;
+            let rect = RECT {
+                left,
+                top: s(9.0),
+                right: left + toast_width,
+                bottom: s(47.0),
+            };
+            rounded(
+                ui,
+                dc,
+                rect,
+                s(18.0),
+                palette.raised(),
+                Some((palette.stroke(), line)),
+                palette.shell,
+            );
+            let inner = RECT {
+                left: rect.left + s(14.0),
+                right: rect.right - s(14.0),
+                ..rect
+            };
+            text(dc, &message, inner, palette.ink);
+        }
+    }
+
+    unsafe fn draw_tabs(ui: &mut Ui, dc: HDC, layout: &Layout) {
+        let palette = ui.palette;
+        let dpi = ui.dpi;
+        let s = |value: f64| px(dpi, value);
+        SelectObject(dc, ui.tab_font.into());
+        let padding = s(if layout.narrow { 8.0 } else { 14.0 });
+        let max_width = s(if layout.narrow { 118.0 } else { 200.0 });
+        let mut widths: Vec<i32> = ui
+            .tabs
+            .iter()
+            .map(|tab| {
+                (padding * 2 + s(15.0) + text_width(dc, tab_title(tab))).clamp(s(62.0), max_width)
+            })
+            .collect();
+        let gap = s(6.0);
+        let area = layout.tabs.right - layout.tabs.left;
+        // Tabs shrink to fit, down to just their dot; beyond that the strip scrolls.
+        let natural: i32 = widths.iter().map(|width| width + gap).sum();
+        if natural > area && !widths.is_empty() {
+            let fit = (area / widths.len() as i32 - gap).max(padding * 2 + s(7.0));
+            for width in &mut widths {
+                *width = (*width).min(fit);
+            }
+        }
+        let total: i32 = widths.iter().map(|width| width + gap).sum();
+
+        // Scrolls the newly active tab into view.
+        if std::mem::take(&mut ui.reveal_active) {
+            if let Some(index) = ui.tabs.iter().position(|tab| tab.active) {
+                let start: i32 = widths[..index].iter().map(|width| width + gap).sum();
+                let end = start + widths[index] + gap;
+                if start < ui.scroll {
+                    ui.scroll = start;
+                } else if end > ui.scroll + area {
+                    ui.scroll = end - area;
+                }
+            }
+        }
+        ui.scroll = ui.scroll.clamp(0, (total - area).max(0));
+
+        IntersectClipRect(
+            dc,
+            layout.tabs.left,
+            layout.tabs.top,
+            layout.tabs.right,
+            layout.tabs.bottom,
+        );
+        ui.tab_rects.clear();
+        let mut x = layout.tabs.left - ui.scroll;
+        let tabs = ui.tabs.clone();
+        for (tab, width) in tabs.iter().zip(widths) {
+            let rect = RECT {
+                left: x + s(3.0),
+                top: s(11.0),
+                right: x + s(3.0) + width,
+                bottom: s(45.0),
+            };
+            x += width + gap;
+            let background = if tab.active {
+                rounded(
+                    ui,
+                    dc,
+                    rect,
+                    s(9.0),
+                    palette.active_tab,
+                    None,
+                    palette.shell,
+                );
+                palette.active_tab
+            } else {
+                palette.shell
+            };
+            let dot = if tab.active {
+                palette.ink
+            } else if tab.sleeping {
+                mix(palette.faint, background, 35)
+            } else {
+                palette.faint
+            };
+            let center_x = rect.left + padding + s(3.5);
+            let center_y = (rect.top + rect.bottom) / 2;
+            let mut behind_dot = background;
+            if tab.active {
+                behind_dot = mix(palette.ink, background, 16);
+                circle(
+                    ui,
+                    dc,
+                    center_x,
+                    center_y,
+                    s(13.0),
+                    behind_dot,
+                    None,
+                    background,
+                );
+            }
+            // A loading tab shows a hollow dot.
+            let outline = tab.loading.then_some((dot, s(1.5).max(1)));
+            let inner = if tab.loading { behind_dot } else { dot };
+            circle(
+                ui,
+                dc,
+                center_x,
+                center_y,
+                s(7.0),
+                inner,
+                outline,
+                behind_dot,
+            );
+            let label = RECT {
+                left: rect.left + padding + s(15.0),
+                right: rect.right - padding,
+                ..rect
+            };
+            if label.right > label.left {
+                let ink = if tab.active {
+                    palette.ink
+                } else {
+                    palette.faint
+                };
+                text(dc, tab_title(tab), label, ink);
+            }
+            ui.tab_rects.push(rect);
+        }
+        SelectClipRgn(dc, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_url;
+
+    #[test]
+    fn addresses_show_host_path_and_query() {
+        assert_eq!(display_url("still:home"), "");
+        assert_eq!(display_url("https://example.com/"), "example.com");
+        assert_eq!(
+            display_url("http://localhost:8080/search?q=a+b#top"),
+            "localhost:8080/search?q=a+b"
+        );
+        assert_eq!(display_url("about:blank"), "about:blank");
+    }
+}
