@@ -4,7 +4,7 @@ Still is a lightweight, private Windows browser built to use as little RAM as po
 
 ## Launch Still
 
-1. Download `Still-1.0.0-beta.3-Windows-x64-portable.zip` from the official GitHub release.
+1. Download `Still-1.0.0-beta.4-Windows-x64-portable.zip` from the official GitHub release.
 2. Extract the ZIP file.
 3. Double-click `Still.exe`.
 
