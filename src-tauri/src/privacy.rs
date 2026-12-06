@@ -20,9 +20,9 @@ use webview2_com::{
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 
-const CONSENT_SCRIPT: &str = include_str!("consent.js");
-const YOUTUBE_SCRIPT: &str = include_str!("youtube.js");
-const COSMETIC_SCRIPT: &str = include_str!("cosmetic.js");
+const CONSENT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/consent.js"));
+const YOUTUBE_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/youtube.js"));
+const COSMETIC_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/cosmetic.js"));
 
 pub fn create_session_directory() -> Result<(PathBuf, File), String> {
     let root = std::env::temp_dir().join("still-browser-sessions");

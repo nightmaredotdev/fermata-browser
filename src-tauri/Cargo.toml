@@ -14,6 +14,8 @@ measure = []
 
 [build-dependencies]
 embed-resource = "3"
+# Compacts the page scripts at build time; nothing of it ends up in the exe.
+oxc = { version = "=0.158.0", default-features = false, features = ["minifier", "mangler", "codegen"] }
 
 [dependencies]
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
