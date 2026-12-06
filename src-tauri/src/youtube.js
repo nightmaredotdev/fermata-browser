@@ -1,6 +1,28 @@
 (() => {
   const host = location.hostname;
   if (!/(^|\.)youtube(-nocookie)?\.com$/.test(host)) return;
+
+  // With no theme cookie YouTube serves its light page, then sets the cookie and
+  // reloads in dark a second later: a white flash on the first visit of every session,
+  // since Still deletes cookies on close. The same cookie is set here before anything
+  // is drawn, and the page reloads straight into dark. Once per tab, so it never loops.
+  if (
+    host === 'www.youtube.com' &&
+    window === window.top &&
+    !/(^|;\s*)PREF=/.test(document.cookie) &&
+    matchMedia('(prefers-color-scheme: dark)').matches
+  ) {
+    try {
+      if (!sessionStorage.getItem('still-yt-theme')) {
+        sessionStorage.setItem('still-yt-theme', '1');
+        document.cookie = 'PREF=f6=40000000; domain=.youtube.com; path=/; secure';
+        if (/(^|;\s*)PREF=/.test(document.cookie)) {
+          location.replace(location.href);
+          return;
+        }
+      }
+    } catch {}
+  }
   // Scripts run before <html> exists, so styles are attached once it does.
   const attach = (node) => {
     if (document.documentElement) return document.documentElement.append(node);
@@ -31,9 +53,10 @@
     set: (value) => { initial = prune(value); }
   });
 
-  // Fallback for ads that still play: mute, jump to their end and press Skip.
+  // Fallback for ads that still play: hidden by the style below from their first frame,
+  // muted as soon as they start, then jumped to their end and skipped.
   let mutedByStill = false;
-  document.addEventListener('timeupdate', (event) => {
+  const answerAd = (event) => {
     const video = event.target;
     const player = video.closest?.('.html5-video-player');
     if (!player) return;
@@ -45,9 +68,11 @@
       video.muted = false;
       mutedByStill = false;
     }
-  }, true);
+  };
+  for (const type of ['loadedmetadata', 'play', 'playing', 'timeupdate']) document.addEventListener(type, answerAd, true);
 
   const style = document.createElement('style');
-  style.textContent = '#masthead-ad,#player-ads,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,ytd-statement-banner-renderer,.ytp-ad-overlay-container,ytd-rich-item-renderer:has(ytd-ad-slot-renderer){display:none!important}';
+  style.textContent = '#masthead-ad,#player-ads,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,ytd-statement-banner-renderer,.ytp-ad-overlay-container,ytd-rich-item-renderer:has(ytd-ad-slot-renderer){display:none!important}' +
+    '.ad-showing video,.ad-showing .ytp-ad-module,.ad-showing .ytp-ad-player-overlay-layout{opacity:0!important}';
   attach(style);
 })();

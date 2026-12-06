@@ -135,6 +135,9 @@ fn start() {
         options.set_additional_browser_arguments(arguments);
         // Crash dumps stay on this PC instead of being uploaded to Microsoft.
         options.set_is_custom_crash_reporting_enabled(true);
+        // Sites are asked for US English (Accept-Language, navigator.language), the
+        // most common setting, whatever language Windows uses.
+        options.set_language("en-US".to_owned());
     }
     let options: ICoreWebView2EnvironmentOptions = options.into();
     let handler =
