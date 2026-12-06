@@ -476,15 +476,20 @@ pub fn restore_focus() {
 }
 
 /// Closes a tab and, if it was active, activates its opener or the tab before it.
-/// `remember` keeps its address for reopening.
+/// `remember` keeps its address for reopening; it is set only when the user closes the
+/// tab. The user closing the last tab closes Still; a page closing itself never does.
 fn close_tab(id: u64, remember: bool) {
     if state::with(|browser| browser.fullscreen == Some(id)).unwrap_or(false) {
         set_fullscreen(id, false);
     }
-    let closed = state::with(|browser| {
-        if browser.tabs.len() <= 1 {
-            return None;
+    let last = state::with(|browser| browser.tabs.len() <= 1).unwrap_or(false);
+    if last {
+        if remember {
+            window::close();
         }
+        return;
+    }
+    let closed = state::with(|browser| {
         let index = browser.tabs.iter().position(|tab| tab.id == id)?;
         let tab = browser.tabs.remove(index);
         if remember && (tab.url.starts_with("https://") || tab.url.starts_with("http://")) {

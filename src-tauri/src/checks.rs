@@ -70,8 +70,11 @@ fn the_engine_keeps_crash_dumps_and_debugging_off() {
 }
 
 #[test]
-fn the_final_tab_cannot_be_closed() {
+fn closing_the_last_tab_closes_still_but_a_page_cannot() {
+    // Only a close by the user (`remember`) reaches the window close.
     assert!(BROWSER.contains("browser.tabs.len() <= 1"));
+    let compact: String = BROWSER.split_whitespace().collect();
+    assert!(compact.contains("ifremember{window::close();"));
 }
 
 #[test]

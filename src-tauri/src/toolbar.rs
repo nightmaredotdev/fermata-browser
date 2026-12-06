@@ -243,7 +243,7 @@ mod native {
         };
         let tabs_right = settings.left - s(6.0);
         let basis = s(if narrow { 240.0 } else { 380.0 });
-        let room = tabs_right - s(6.0 + 6.0 + 48.0 + 90.0);
+        let room = tabs_right - s(6.0 + 8.0 + 48.0 + 90.0);
         let pill_width = basis.min(room).max(s(120.0));
         let pill = RECT {
             left: s(6.0),
@@ -251,10 +251,13 @@ mod native {
             right: s(6.0) + pill_width,
             bottom: s(47.0),
         };
+        // Tabs follow the address box; the strip ends 48 px before the settings icon, so
+        // that much empty top bar is always left for double-clicking a new tab.
+        let tabs_left = pill.right + s(8.0);
         let tabs = RECT {
-            left: pill.right + s(54.0),
+            left: tabs_left,
             top: 0,
-            right: tabs_right.max(pill.right + s(54.0)),
+            right: (tabs_right - s(48.0)).max(tabs_left),
             bottom: s(HEIGHT),
         };
         Layout {
