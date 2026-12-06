@@ -113,6 +113,7 @@ pub fn shortcut(name: &str) {
         "nextTab" => Action::Cycle(1),
         "previousTab" => Action::Cycle(-1),
         "reopenTab" => Action::ReopenTab,
+        "fillLogin" => return crate::keepass::fill(),
         _ => return,
     };
     run(action);

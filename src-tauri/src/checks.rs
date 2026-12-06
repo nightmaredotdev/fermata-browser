@@ -7,8 +7,9 @@ const PRIVACY: &str = include_str!("privacy.rs");
 const ENGINE: &str = include_str!("engine.rs");
 const TOOLBAR: &str = include_str!("toolbar.rs");
 const WINDOW: &str = include_str!("window.rs");
+const KEEPASS: &str = include_str!("keepass.rs");
 
-fn all_sources() -> [(&'static str, &'static str); 6] {
+fn all_sources() -> [(&'static str, &'static str); 7] {
     [
         ("main.rs", MAIN),
         ("browser.rs", BROWSER),
@@ -16,6 +17,7 @@ fn all_sources() -> [(&'static str, &'static str); 6] {
         ("engine.rs", ENGINE),
         ("toolbar.rs", TOOLBAR),
         ("window.rs", WINDOW),
+        ("keepass.rs", KEEPASS),
     ]
 }
 
@@ -75,6 +77,17 @@ fn closing_the_last_tab_closes_still_but_a_page_cannot() {
     assert!(BROWSER.contains("browser.tabs.len() <= 1"));
     let compact: String = BROWSER.split_whitespace().collect();
     assert!(compact.contains("ifremember{window::close();"));
+}
+
+#[test]
+fn logins_are_filled_only_for_the_site_asked_about() {
+    let fill = include_str!("fill.js");
+    // The address comes from WebView2, not the page, and the page must still be there.
+    assert!(KEEPASS.contains("core.Source(raw)"));
+    assert!(fill.contains("if (location.host !== host) return 'moved';"));
+    // Only on the user's shortcut, never on page load.
+    assert!(!KEEPASS.contains("add_NavigationCompleted"));
+    assert!(!KEEPASS.contains("AddScriptToExecuteOnDocumentCreated"));
 }
 
 #[test]

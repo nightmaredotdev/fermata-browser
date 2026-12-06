@@ -70,11 +70,13 @@ pub struct Shortcuts {
     pub previous_tab: String,
     pub reopen_tab: String,
     pub customize: String,
+    /// Fills a login from KeePassXC.
+    pub fill_login: String,
 }
 
 impl Shortcuts {
     /// UI action names paired with their configured key combos.
-    pub fn actions(&self) -> [(&'static str, &str); 7] {
+    pub fn actions(&self) -> [(&'static str, &str); 8] {
         [
             ("focusAddress", &self.focus_address),
             ("newTab", &self.new_tab),
@@ -83,6 +85,7 @@ impl Shortcuts {
             ("previousTab", &self.previous_tab),
             ("reopenTab", &self.reopen_tab),
             ("customize", &self.customize),
+            ("fillLogin", &self.fill_login),
         ]
     }
 }
@@ -150,6 +153,7 @@ impl Default for Shortcuts {
             previous_tab: "Ctrl+Shift+Tab".into(),
             reopen_tab: "Ctrl+Shift+T".into(),
             customize: "Ctrl+,".into(),
+            fill_login: "Ctrl+Shift+L".into(),
         }
     }
 }
@@ -259,6 +263,7 @@ fn validate(config: &CustomizationConfig) -> Result<(), String> {
         &config.shortcuts.previous_tab,
         &config.shortcuts.reopen_tab,
         &config.shortcuts.customize,
+        &config.shortcuts.fill_login,
     ] {
         if shortcut.is_empty() || shortcut.len() > 32 || shortcut.chars().any(char::is_control) {
             return Err("Keyboard shortcuts must be short, printable strings.".into());

@@ -5,7 +5,10 @@ gone when that process closes.
 
 ## Persisted
 
-- the small internal `preferences.json` file.
+- the small internal `preferences.json` file;
+- `keepassxc.bin`, only once Still has been paired with KeePassXC: the pairing name
+  and key, encrypted for the Windows user (DPAPI). Deleting it just means approving
+  Still in KeePassXC again.
 
 Still is a portable exe: it installs nothing and registers nothing with Windows.
 
@@ -13,6 +16,24 @@ Still is a portable exe: it installs nothing and registers nothing with Windows.
 
 History, visited URLs, cookies, cache, site storage, form data, download history,
 session state, saved passwords, permissions, account data, and telemetry.
+
+## KeePassXC logins
+
+`Ctrl+Shift+L` asks a running KeePassXC for the logins saved for the active page's
+site and fills one in. Nothing happens until the shortcut is pressed, and Still keeps
+no password: each press asks again.
+
+- Still sends KeePassXC the page's real address, read from WebView2, never from the
+  page. KeePassXC returns only logins saved for that site, so a lookalike site gets
+  nothing. The fill script also checks the page is still on that site.
+- Only the main page is filled, never frames from other sites.
+- Messages are encrypted (NaCl crypto_box, the protocol KeePassXC's own browser
+  extension uses) over KeePassXC's local pipe; nothing leaves the PC.
+- KeePassXC asks before pairing with Still, and by default before giving a site's
+  logins. A locked database shows KeePassXC's unlock dialog, and the login is filled
+  once it is unlocked.
+- Once filled, a password is in the page like any typed password, readable by that
+  page's scripts.
 
 Live tab URLs and titles exist in memory while the app is open. WebView2 may write
 temporary material to Still's dedicated profile while running. On a normal close

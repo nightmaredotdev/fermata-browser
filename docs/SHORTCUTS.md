@@ -16,6 +16,7 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Next tab | `Ctrl+Tab` |
 | Previous tab | `Ctrl+Shift+Tab` |
 | Reopen the last closed tab (up to 10, kept only in memory) | `Ctrl+Shift+T` |
+| Fill a login from KeePassXC (press again for the site's next login) | `Ctrl+Shift+L` |
 | Open the settings menu | `Ctrl+,` (Ctrl + comma); `Escape` closes it |
 | Leave the address bar | `Escape` (restores the page address) or `Enter` (navigates) |
 | Minimize / maximize / close the window | `Win+↓` / `Win+↑` / `Alt+F4` |
@@ -78,7 +79,8 @@ Shortcuts have no Settings control. Edit the `shortcuts` section of
   "nextTab": "Ctrl+Tab",
   "previousTab": "Ctrl+Shift+Tab",
   "reopenTab": "Ctrl+Shift+T",
-  "customize": "Ctrl+,"
+  "customize": "Ctrl+,",
+  "fillLogin": "Ctrl+Shift+L"
 }
 ```
 

@@ -6,6 +6,7 @@ mod browser;
 mod checks;
 mod customization;
 mod engine;
+mod keepass;
 mod memory;
 mod privacy;
 mod state;
