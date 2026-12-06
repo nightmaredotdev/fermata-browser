@@ -20,14 +20,15 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Leave the address bar | `Escape` (restores the page address) or `Enter` (navigates) |
 | Minimize / maximize / close the window | `Win+↓` / `Win+↑` / `Alt+F4` |
 
-The last remaining tab cannot be closed. Closing the window always clears browsing
-data. After `Alt+Tab`, keyboard focus returns to the active page.
+Closing the last remaining tab closes Still, like closing the window; a page cannot
+close it by itself. Closing Still always clears browsing data. After `Alt+Tab`, keyboard focus returns to the active page.
 
 ## Mouse
 
 - **Click** a tab to switch to it; **middle-click** it to close it.
-- **Double-click empty top-bar space** to open a new tab. A 48 px gap between the
-  search bar and the tabs always stays empty for this, however many tabs are open.
+- **Double-click empty top-bar space** to open a new tab. At least 48 px after the
+  last tab, before the settings icon, always stays empty for this, however many tabs
+  are open.
 - **Middle-click or Ctrl+click a link** (or follow one that opens a new window) to
   queue it as a sleeping tab at the end of the strip. Nothing loads until you open it.
 - **Sign-in and payment popups** (a window a site opens with a set size after you
