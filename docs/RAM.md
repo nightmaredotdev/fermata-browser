@@ -35,8 +35,12 @@ times the CPU while scrolling or playing video.
 - The toolbar redraws only when something changes; it never polls.
 - With blocking on, ad frames are cancelled before they load, and the request hook
   is attached only while blocking is on and never sees top-level pages.
-- The cookie-banner script checks each page four times (at load and after 1, 3 and
-  8 seconds) instead of watching every change.
+- The cookie-banner script watches new elements only for the first ten seconds of a
+  page load (about 4 ms of work in total on x.com), so banners are refused before they
+  are drawn. It then checks four more times (at load and after 1, 3 and 8 seconds) and
+  stops. Age gates are looked for in the same window, only on pages whose visible text
+  mentions checking age. On sites that change pages without loading (Twitch channels),
+  each new page gets the same ten seconds.
 - No page preloading.
 - No framework, async runtime, extension host, history database, account service,
   sync worker, telemetry client, recommendation feed or AI runtime.

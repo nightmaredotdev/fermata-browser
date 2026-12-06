@@ -38,8 +38,19 @@ abandoned profiles are removed before a later session starts.
   serves them from its own servers, so the request blocker cannot stop them); any
   that still play are muted and skipped. Applies to tabs opened after the setting
   changes.
+- With blocking on and Windows in dark mode, the first YouTube page of a session
+  gets YouTube's own dark-theme cookie (`PREF=f6=40000000`, no identifier) before it
+  is drawn, so it opens dark instead of flashing white. It is deleted with every other
+  cookie when Still closes.
 - Cookie banners are answered with "reject" where a plain reject button exists;
-  "accept or pay" walls are left alone. Notification and location prompts are
+  "accept or pay" walls are left alone.
+- Age gates that only ask visitors to declare their age (a "Yes, I'm 18" button or a
+  birth-date form) are answered with 1 January 2000, and an empty country list in
+  them with the United States. Mature-content notices such as Twitch's ("Start
+  Watching") are accepted too. Sign-up forms and gates that need an account or an ID
+  check are left alone.
+- Every site is asked for US English (`Accept-Language: en-US`), the most common
+  setting, whatever language Windows uses. Notification and location prompts are
   refused without asking.
 - Only HTTP, HTTPS, and the blank document WebView2 starts popups with may navigate.
 - No Still telemetry service or analytics dependency.
