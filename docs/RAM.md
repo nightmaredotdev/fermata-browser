@@ -35,6 +35,9 @@ times the CPU while scrolling or playing video.
 - The toolbar redraws only when something changes; it never polls.
 - With blocking on, ad frames are cancelled before they load, and the request hook
   is attached only while blocking is on and never sees top-level pages.
+- Page scripts are compacted at build time (no comments or spaces, short local
+  names): about 15 KB in total instead of 30 KB, so each page reads and keeps half as
+  much. The readable sources stay in `src-tauri/src/`.
 - The cookie-banner script watches new elements only for the first ten seconds of a
   page load (about 4 ms of work in total on x.com), so banners are refused before they
   are drawn. It then checks four more times (at load and after 1, 3 and 8 seconds) and

@@ -28,7 +28,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Pipes::PeekNamedPipe;
 
-const FILL_SCRIPT: &str = include_str!("fill.js");
+const FILL_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/fill.js"));
 /// How often the pipe is checked while a request waits.
 const POLL_MS: u32 = 25;
 /// Most replies come at once; approving Still or unlocking the database takes a person.

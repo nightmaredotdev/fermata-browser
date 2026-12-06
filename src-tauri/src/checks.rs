@@ -80,6 +80,16 @@ fn closing_the_last_tab_closes_still_but_a_page_cannot() {
 }
 
 #[test]
+fn pages_get_compacted_scripts_that_keep_their_checks() {
+    // build.rs compacts the page scripts; the exe must get those copies.
+    let consent = include_str!(concat!(env!("OUT_DIR"), "/consent.js"));
+    let fill = include_str!(concat!(env!("OUT_DIR"), "/fill.js"));
+    assert!(consent.len() < include_str!("consent.js").len() * 2 / 3);
+    assert!(!consent.contains("\n  ") && !fill.contains("\n  "));
+    assert!(fill.starts_with('(') && fill.contains("if(location.host!==e)return`moved`"));
+}
+
+#[test]
 fn logins_are_filled_only_for_the_site_asked_about() {
     let fill = include_str!("fill.js");
     // The address comes from WebView2, not the page, and the page must still be there.
