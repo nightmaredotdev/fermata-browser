@@ -138,7 +138,7 @@ fn read_text(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> Opti
     text.ok()
 }
 
-fn read_uri(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> Option<Url> {
+pub fn read_uri(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> Option<Url> {
     Url::parse(&read_text(read)?).ok()
 }
 

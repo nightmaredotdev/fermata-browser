@@ -23,6 +23,7 @@ const WM_RESTORE_FOCUS: u32 = WM_APP + 21;
 pub const SLEEP_TIMER: usize = 1;
 pub const ENGINE_TIMER: usize = 2;
 pub const QUIT_TIMER: usize = 3;
+pub const KEEPASS_TIMER: usize = 4;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -350,6 +351,7 @@ unsafe extern "system" fn window_proc(
                 SLEEP_TIMER => browser::sleep_timer(),
                 ENGINE_TIMER => engine::stop_timer(),
                 QUIT_TIMER => destroy(),
+                KEEPASS_TIMER => crate::keepass::poll(),
                 _ => {}
             }
             return LRESULT(0);
