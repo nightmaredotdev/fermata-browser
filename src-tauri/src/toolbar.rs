@@ -1014,8 +1014,8 @@ mod native {
         );
     }
 
-    /// The settings menu: theme, tabs kept in RAM, reduced motion, blocking and software
-    /// rendering. Each choice is saved at once.
+    /// The settings menu: theme, tabs kept in RAM, reduced motion, blocking, software
+    /// rendering and the privacy switches. Each choice is saved and applied at once.
     unsafe fn show_settings_menu(hwnd: HWND) {
         let Some(mut config) = state::with(|browser| browser.config.clone()) else {
             return;
@@ -1081,6 +1081,20 @@ mod native {
             32,
             w!("Software rendering (less RAM, more CPU)"),
         );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            item(config.privacy.encrypted_dns),
+            33,
+            w!("Encrypted DNS (Quad9)"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            item(config.privacy.forget_closed_sites),
+            34,
+            w!("Forget sites that are not open in a tab"),
+        );
+        let _ = AppendMenuW(menu, item(config.webpage.javascript), 35, w!("JavaScript"));
 
         let mut point = POINT {
             x: anchor.right,
@@ -1108,6 +1122,9 @@ mod native {
                     !config.privacy.aggressive_ad_tracker_blocking
             }
             32 => config.performance.software_rendering = !config.performance.software_rendering,
+            33 => config.privacy.encrypted_dns = !config.privacy.encrypted_dns,
+            34 => config.privacy.forget_closed_sites = !config.privacy.forget_closed_sites,
+            35 => config.webpage.javascript = !config.webpage.javascript,
             _ => return,
         }
         browser::run(Action::Preferences(Box::new(config)));

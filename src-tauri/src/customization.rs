@@ -50,12 +50,15 @@ impl Default for Appearance {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Webpage {
     pub reduce_motion: bool,
+    /// Off: pages load without running their scripts (Still's own scripts still run).
+    pub javascript: bool,
 }
 
 impl Default for Webpage {
     fn default() -> Self {
         Self {
             reduce_motion: true,
+            javascript: true,
         }
     }
 }
@@ -188,6 +191,12 @@ pub struct PrivacyDeclaration {
     pub save_history: bool,
     pub save_passwords: bool,
     pub telemetry: bool,
+    /// DNS lookups go encrypted to Quad9 instead of the network's resolver. Applies
+    /// from the next start.
+    pub encrypted_dns: bool,
+    /// Cookies of sites not open in any tab are deleted: after a site's last tab
+    /// closes, and after pages a tab only passed through (redirect trackers).
+    pub forget_closed_sites: bool,
 }
 
 impl Default for PrivacyDeclaration {
@@ -198,6 +207,8 @@ impl Default for PrivacyDeclaration {
             save_history: false,
             save_passwords: false,
             telemetry: false,
+            encrypted_dns: true,
+            forget_closed_sites: true,
         }
     }
 }

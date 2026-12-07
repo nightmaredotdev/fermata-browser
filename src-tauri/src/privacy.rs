@@ -12,11 +12,11 @@ use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, DocumentTitleChangedEventHandler,
-    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
-    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
+    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+    GetCookiesCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
+    StateChangedEventHandler, WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 
@@ -142,6 +142,224 @@ pub fn read_uri(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> O
     Url::parse(&read_text(read)?).ok()
 }
 
+/// Windows records in each downloaded file which page and site it came from (the
+/// `Zone.Identifier` stream). Only the zone stays, which Windows' "from the internet"
+/// warnings need; the addresses go.
+fn forget_download_origin(path: &str) {
+    let stream = format!("{path}:Zone.Identifier");
+    let Ok(text) = fs::read_to_string(&stream) else {
+        return;
+    };
+    if !text.contains("Url=") {
+        return;
+    }
+    let kept: String = text
+        .lines()
+        .filter(|line| !line.contains("Url="))
+        .map(|line| format!("{line}\r\n"))
+        .collect();
+    let _ = fs::write(&stream, kept);
+}
+
+thread_local! {
+    /// Cookies of sites without a tab wait for a live page to delete them through.
+    static SWEEP_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Per tab, the plain-HTTP address whose HTTPS version is loading, and that
+    /// navigation's id once it has started.
+    static UPGRADING: RefCell<Vec<Upgrading>> = const { RefCell::new(Vec::new()) };
+    /// Hosts without HTTPS, allowed over plain HTTP until Still closes.
+    static PLAIN_HOSTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Upgrading {
+    tab: u64,
+    original: Url,
+    navigation: Option<u64>,
+}
+
+/// HTTPS first: a plain-HTTP page is loaded over HTTPS instead. Returns the address to
+/// load, or `None` to let the navigation go ahead.
+fn upgrade(tab: u64, url: &Url, redirected: bool) -> Option<Url> {
+    let upgraded = browser::https_upgrade(url)?;
+    let host = url.host_str().unwrap_or_default().to_owned();
+    if PLAIN_HOSTS.with(|hosts| hosts.borrow().contains(&host)) {
+        return None;
+    }
+    if redirected {
+        // The site itself sent the page to plain HTTP; upgrading again would loop.
+        plain_http(host);
+        return None;
+    }
+    UPGRADING.with(|list| {
+        let mut list = list.borrow_mut();
+        list.retain(|entry| entry.tab != tab);
+        list.push(Upgrading {
+            tab,
+            original: url.clone(),
+            navigation: None,
+        });
+    });
+    Some(upgraded)
+}
+
+/// How long an upgraded page may take to start loading before plain HTTP is used, as
+/// in Chromium's own HTTPS upgrades; a host without HTTPS often never answers on it.
+const UPGRADE_WAIT_MS: u32 = 3000;
+
+/// Notes the id of the navigation that loads an upgraded page.
+fn upgrade_started(tab: u64, url: &Url, navigation: u64) {
+    let started = UPGRADING.with(|list| {
+        let mut list = list.borrow_mut();
+        let entry = list.iter_mut().find(|entry| {
+            entry.tab == tab
+                && entry.navigation.is_none()
+                && browser::https_upgrade(&entry.original).as_ref() == Some(url)
+        });
+        entry
+            .map(|entry| entry.navigation = Some(navigation))
+            .is_some()
+    });
+    if started {
+        crate::window::set_timer(crate::window::UPGRADE_TIMER, UPGRADE_WAIT_MS);
+    }
+}
+
+/// The upgraded page started loading: HTTPS works for it.
+fn upgrade_loading(tab: u64, navigation: u64) {
+    UPGRADING.with(|list| {
+        list.borrow_mut()
+            .retain(|entry| !(entry.tab == tab && entry.navigation == Some(navigation)));
+    });
+}
+
+/// Upgraded pages that have not started loading in time load over plain HTTP.
+pub fn upgrade_timed_out() {
+    crate::window::kill_timer(crate::window::UPGRADE_TIMER);
+    let late = UPGRADING.with(|list| {
+        let mut list = list.borrow_mut();
+        let (late, waiting): (Vec<_>, Vec<_>) =
+            list.drain(..).partition(|entry| entry.navigation.is_some());
+        *list = waiting;
+        late
+    });
+    for entry in late {
+        let view = state::with(|browser| {
+            browser
+                .tabs
+                .iter()
+                .find(|tab| tab.id == entry.tab)
+                .and_then(|tab| tab.live_view())
+        })
+        .flatten();
+        if let Some(view) = view {
+            plain_http(entry.original.host_str().unwrap_or_default().to_owned());
+            unsafe {
+                let _ = view.core.Navigate(&HSTRING::from(entry.original.as_str()));
+            }
+        }
+    }
+}
+
+fn plain_http(host: String) {
+    crate::toolbar::toast(&format!("Not encrypted: {host} has no HTTPS."));
+    PLAIN_HOSTS.with(|hosts| hosts.borrow_mut().push(host));
+}
+
+/// After a navigation: if the HTTPS version of a page failed, the plain-HTTP page loads.
+fn upgrade_finished(
+    tab: u64,
+    core: &ICoreWebView2,
+    args: &ICoreWebView2NavigationCompletedEventArgs,
+) {
+    // Only the upgraded navigation counts; the cancelled plain-HTTP one finishes too.
+    let mut navigation = 0;
+    unsafe {
+        let _ = args.NavigationId(&mut navigation);
+    }
+    let Some(original) = UPGRADING.with(|list| {
+        let mut list = list.borrow_mut();
+        let index = list
+            .iter()
+            .position(|entry| entry.tab == tab && entry.navigation == Some(navigation))?;
+        Some(list.remove(index).original)
+    }) else {
+        return;
+    };
+    let (mut success, mut status) = (BOOL::default(), COREWEBVIEW2_WEB_ERROR_STATUS::default());
+    unsafe {
+        let _ = args.IsSuccess(&mut success);
+        let _ = args.WebErrorStatus(&mut status);
+    }
+    if success.as_bool() || status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+        return;
+    }
+    plain_http(original.host_str().unwrap_or_default().to_owned());
+    unsafe {
+        let _ = core.Navigate(&HSTRING::from(original.as_str()));
+    }
+}
+
+/// Deletes the cookies of every site that is not open in a tab (awake or asleep):
+/// sites whose last tab closed, and sites a page only passed through, such as a
+/// tracker that redirects to the real page to set its own cookie on the way. Runs
+/// through a live page, or else through the next page that opens.
+pub fn forget_unopened_sites(core: Option<&ICoreWebView2>) {
+    match core {
+        Some(core) => sweep(core),
+        None => SWEEP_PENDING.with(|pending| pending.set(true)),
+    }
+}
+
+fn sweep_if_pending(core: &ICoreWebView2) {
+    if SWEEP_PENDING.with(|pending| pending.replace(false)) {
+        sweep(core);
+    }
+}
+
+fn sweep(core: &ICoreWebView2) {
+    let result = (|| -> windows::core::Result<()> {
+        unsafe {
+            let manager = core.cast::<ICoreWebView2_2>()?.CookieManager()?;
+            let deleter = manager.clone();
+            manager.GetCookies(
+                &HSTRING::new(),
+                &GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+                    let Some(list) = list.filter(|_| result.is_ok()) else {
+                        return Ok(());
+                    };
+                    // Read when the list arrives, so a page opened meanwhile counts.
+                    let open: Vec<String> = state::with(|browser| {
+                        browser
+                            .tabs
+                            .iter()
+                            .filter_map(|tab| Url::parse(&tab.url).ok())
+                            .map(|url| crate::blocker::site_of(&url))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                    let mut count = 0;
+                    list.Count(&mut count)?;
+                    for index in 0..count {
+                        let cookie = list.GetValueAtIndex(index)?;
+                        let domain = read_text(|raw| cookie.Domain(raw)).unwrap_or_default();
+                        let host = domain.trim_start_matches('.');
+                        let site = Url::parse(&format!("https://{host}/"))
+                            .map(|url| crate::blocker::site_of(&url))
+                            .unwrap_or_default();
+                        if !site.is_empty() && !open.contains(&site) {
+                            let _ = deleter.DeleteCookie(&cookie);
+                        }
+                    }
+                    Ok(())
+                })),
+            )
+        }
+    })();
+    if let Err(error) = result {
+        eprintln!("Still could not delete cookies of closed sites: {error}");
+    }
+}
+
 /// Runs a script in a page without waiting for its result.
 pub fn run_script(core: &ICoreWebView2, script: &str) {
     let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
@@ -179,6 +397,8 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         settings4.SetAreDevToolsEnabled(false)?;
         settings4.SetAreHostObjectsAllowed(false)?;
         settings4.SetIsWebMessageEnabled(false)?;
+        let javascript = state::with(|browser| browser.config.webpage.javascript).unwrap_or(true);
+        settings.SetIsScriptEnabled(javascript)?;
 
         let core13: ICoreWebView2_13 = core.cast()?;
         let profile6: ICoreWebView2Profile6 = core13.Profile()?.cast()?;
@@ -191,6 +411,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         profile6.SetIsGeneralAutofillEnabled(false)?;
 
         add_script(core, CONSENT_SCRIPT)?;
+        sweep_if_pending(core);
         // YouTube's video ads come from its own servers and some sites re-insert ads, so
         // the request blocker cannot stop them; these scripts remove or hide them instead.
         if blocking {
@@ -201,12 +422,30 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         // Tabs only show web pages; anything else is refused.
         let mut token = 0;
         core.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else {
                     return Ok(());
                 };
                 match read_uri(|raw| args.Uri(raw)) {
-                    Some(url) if browser::is_allowed_navigation(&url) => browser::page_started(tab),
+                    // Tracking parameters are dropped before the page (or its scripts)
+                    // can read them: the page loads again without them.
+                    Some(url) if browser::is_allowed_navigation(&url) => {
+                        let mut redirected = BOOL::default();
+                        args.IsRedirected(&mut redirected)?;
+                        let mut navigation = 0;
+                        args.NavigationId(&mut navigation)?;
+                        upgrade_started(tab, &url, navigation);
+                        let clean = browser::without_tracking(&url);
+                        let target = clean.as_ref().unwrap_or(&url);
+                        let better = upgrade(tab, target, redirected.as_bool()).or(clean);
+                        match (better, sender) {
+                            (Some(better), Some(sender)) => {
+                                args.SetCancel(true)?;
+                                sender.Navigate(&HSTRING::from(better.as_str()))?;
+                            }
+                            _ => browser::page_started(tab),
+                        }
+                    }
                     _ => args.SetCancel(true)?,
                 }
                 Ok(())
@@ -215,8 +454,34 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         )?;
 
         core.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+            &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                if let (Some(sender), Some(args)) = (sender, args) {
+                    upgrade_finished(tab, &sender, &args);
+                    let mut success = BOOL::default();
+                    args.IsSuccess(&mut success)?;
+                    let forget = state::with(|browser| browser.config.privacy.forget_closed_sites);
+                    if success.as_bool() && forget.unwrap_or(false) {
+                        forget_unopened_sites(Some(&sender));
+                    }
+                }
                 browser::page_finished(tab);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        core.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    // An error page loads content too; only a real page counts.
+                    let mut error_page = BOOL::default();
+                    args.IsErrorPage(&mut error_page)?;
+                    if !error_page.as_bool() {
+                        let mut navigation = 0;
+                        args.NavigationId(&mut navigation)?;
+                        upgrade_loading(tab, navigation);
+                    }
+                }
                 Ok(())
             })),
             &mut token,
@@ -371,6 +636,9 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                         sender.State(&mut state)?;
                         if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
                             let saved = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                            if saved {
+                                forget_download_origin(&path);
+                            }
                             browser::download_finished(tab, &name, saved);
                         }
                         Ok(())

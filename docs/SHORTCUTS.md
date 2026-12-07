@@ -42,7 +42,8 @@ close it by itself. Closing Still always clears browsing data. After `Alt+Tab`, 
   tabs than fit.
 - **Drag** the top bar to move the window.
 - **Settings icon** opens the settings menu: theme, tabs kept in RAM, reduced
-  webpage motion and blocking. A choice applies and saves at once.
+  webpage motion, blocking, software rendering, encrypted DNS, forgetting sites that
+  are not open in a tab, and JavaScript. A choice applies and saves at once.
 
 ## Keyboard and mouse parity
 
