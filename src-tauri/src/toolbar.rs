@@ -1107,6 +1107,12 @@ mod native {
             37,
             w!("WebRTC through the main route only (VPN)"),
         );
+        let _ = AppendMenuW(
+            menu,
+            item(config.privacy.no_cross_site_referrer),
+            38,
+            w!("No referrer to other sites"),
+        );
 
         let mut point = POINT {
             x: anchor.right,
@@ -1139,6 +1145,7 @@ mod native {
             35 => config.webpage.javascript = !config.webpage.javascript,
             36 => config.privacy.strict_https = !config.privacy.strict_https,
             37 => config.privacy.webrtc_main_route_only = !config.privacy.webrtc_main_route_only,
+            38 => config.privacy.no_cross_site_referrer = !config.privacy.no_cross_site_referrer,
             _ => return,
         }
         browser::run(Action::Preferences(Box::new(config)));

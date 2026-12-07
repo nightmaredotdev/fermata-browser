@@ -24,6 +24,7 @@ use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 const CONSENT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/consent.js"));
 const YOUTUBE_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/youtube.js"));
 const COSMETIC_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/cosmetic.js"));
+const REFERRER_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/referrer.js"));
 
 pub fn create_session_directory() -> Result<(PathBuf, File), String> {
     let root = std::env::temp_dir().join("still-browser-sessions");
@@ -692,6 +693,9 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
 
         add_script(core, CONSENT_SCRIPT)?;
         sweep_if_pending(core);
+        if state::with(|browser| browser.config.privacy.no_cross_site_referrer).unwrap_or(false) {
+            add_script(core, REFERRER_SCRIPT)?;
+        }
         // YouTube's video ads come from its own servers and some sites re-insert ads, so
         // the request blocker cannot stop them; these scripts remove or hide them instead.
         if blocking {

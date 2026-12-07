@@ -27,7 +27,7 @@ fn main() {
     // so the exe gets compacted copies: no comments or spaces, short local names. The
     // readable sources in src/ are what to edit.
     let out = env::var("OUT_DIR").expect("OUT_DIR is set by Cargo");
-    for name in ["consent.js", "youtube.js", "cosmetic.js"] {
+    for name in ["consent.js", "youtube.js", "cosmetic.js", "referrer.js"] {
         let source = read(name);
         fs::write(
             Path::new(&out).join(name),

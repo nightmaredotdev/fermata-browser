@@ -104,6 +104,14 @@ abandoned profiles are removed before a later session starts.
   live video use only the network route Windows uses, so with a VPN on they cannot
   reveal the real IP address through another one. Without camera or microphone
   access pages get only the main route anyway.
+- With "No referrer to other sites" (a setting, off by default) pages send their
+  address only to their own site: links, frames, images and requests to other sites
+  carry no `Referer`, and the next site sees no `document.referrer`. Without it they
+  get only the site (`https://site.com/`), never the page. YouTube's embedded player
+  refuses to play without knowing the site it is on (error 153), so its frames keep
+  the usual policy. A page that sets its own referrer policy overrides it, and some
+  logins, payment pages and image hosts that check the referrer fail with it on.
+  Applies to tabs opened after the setting changes.
 - Password autosave and general autofill disabled at generic and native layers.
 - Browser extensions, separate popup windows, page developer tools, host objects,
   and page web messaging disabled. Downloads go to the Downloads folder and no

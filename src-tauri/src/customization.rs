@@ -202,6 +202,9 @@ pub struct PrivacyDeclaration {
     /// WebRTC (calls, live video) uses only the main network route, so with a VPN on it
     /// cannot reveal the real IP address through another one. Applies from the next start.
     pub webrtc_main_route_only: bool,
+    /// Pages send their address (the Referer) only to their own site. Applies to
+    /// tabs opened after the setting changes.
+    pub no_cross_site_referrer: bool,
 }
 
 impl Default for PrivacyDeclaration {
@@ -216,6 +219,7 @@ impl Default for PrivacyDeclaration {
             forget_closed_sites: true,
             strict_https: false,
             webrtc_main_route_only: true,
+            no_cross_site_referrer: false,
         }
     }
 }
