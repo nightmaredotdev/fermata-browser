@@ -25,6 +25,8 @@ pub const ENGINE_TIMER: usize = 2;
 pub const QUIT_TIMER: usize = 3;
 pub const KEEPASS_TIMER: usize = 4;
 pub const UPGRADE_TIMER: usize = 5;
+pub const CLIPBOARD_TIMER: usize = 6;
+pub const DOWNLOAD_TIMER: usize = 7;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -37,6 +39,18 @@ thread_local! {
 
 pub fn hwnd() -> HWND {
     HWND(MAIN.get() as *mut _)
+}
+
+/// Leaves the window out of screenshots, recordings and screen sharing, or puts it back.
+pub fn hide_from_capture(hide: bool) {
+    let affinity = if hide {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    unsafe {
+        let _ = SetWindowDisplayAffinity(hwnd(), affinity);
+    }
 }
 
 pub fn is_fullscreen() -> bool {
@@ -354,6 +368,8 @@ unsafe extern "system" fn window_proc(
                 QUIT_TIMER => destroy(),
                 KEEPASS_TIMER => crate::keepass::poll(),
                 UPGRADE_TIMER => crate::privacy::upgrade_timed_out(),
+                CLIPBOARD_TIMER => crate::clipboard::clear(),
+                DOWNLOAD_TIMER => crate::privacy::ask_downloads(),
                 _ => {}
             }
             return LRESULT(0);

@@ -205,7 +205,40 @@ pub struct PrivacyDeclaration {
     /// Pages send their address (the Referer) only to their own site. Applies to
     /// tabs opened after the setting changes.
     pub no_cross_site_referrer: bool,
+    /// An address copied from the address bar is cleared from the clipboard after this
+    /// many seconds (0: kept), unless something else was copied since. Its copies are
+    /// always kept out of Windows' clipboard history and cloud sync.
+    pub clipboard_clear_seconds: u32,
+    /// Permissions refused without asking (see `PERMISSIONS`); the rest are asked
+    /// for, and an answer lasts until Still closes.
+    pub refused_permissions: Vec<String>,
+    /// Which downloads ask first: "all", "programs" (programs and scripts) or "never".
+    pub ask_before_download: String,
+    /// Still's window is left out of screenshots, recordings and screen sharing.
+    pub hide_from_capture: bool,
 }
+
+/// Permissions a page can ask for: name, menu label, refused by default.
+pub const PERMISSIONS: &[(&str, &str, bool)] = &[
+    ("camera", "Camera", false),
+    ("microphone", "Microphone", false),
+    ("files", "Files and folders", false),
+    ("location", "Location", true),
+    ("notifications", "Notifications", true),
+    ("clipboard", "Reading the clipboard", true),
+    ("fonts", "Installed fonts", true),
+    ("screens", "Screen layout (several screens)", true),
+    ("sensors", "Motion and light sensors", true),
+    ("downloads", "Several downloads at once", false),
+];
+
+pub const ASK_BEFORE_DOWNLOAD: &[(&str, &str)] = &[
+    ("all", "Every file"),
+    ("programs", "Programs and scripts only"),
+    ("never", "Never"),
+];
+
+pub const CLIPBOARD_CLEAR_SECONDS: &[u32] = &[0, 10, 30, 60];
 
 impl Default for PrivacyDeclaration {
     fn default() -> Self {
@@ -220,6 +253,14 @@ impl Default for PrivacyDeclaration {
             strict_https: false,
             webrtc_main_route_only: true,
             no_cross_site_referrer: false,
+            clipboard_clear_seconds: 30,
+            refused_permissions: PERMISSIONS
+                .iter()
+                .filter(|(_, _, refused)| *refused)
+                .map(|(name, _, _)| (*name).to_owned())
+                .collect(),
+            ask_before_download: "all".into(),
+            hide_from_capture: false,
         }
     }
 }
@@ -268,6 +309,25 @@ fn validate(config: &CustomizationConfig) -> Result<(), String> {
         "dark" | "light" | "system"
     ) {
         return Err("theme must be one of: dark, light, system.".into());
+    }
+    let privacy = &config.privacy;
+    if privacy.clipboard_clear_seconds > 3600 {
+        return Err("clipboardClearSeconds must be at most 3600.".into());
+    }
+    if let Some(unknown) = privacy
+        .refused_permissions
+        .iter()
+        .find(|name| !PERMISSIONS.iter().any(|(known, _, _)| known == name))
+    {
+        return Err(format!(
+            "Unknown permission in refusedPermissions: {unknown}."
+        ));
+    }
+    if !ASK_BEFORE_DOWNLOAD
+        .iter()
+        .any(|(value, _)| *value == privacy.ask_before_download)
+    {
+        return Err("askBeforeDownload must be one of: all, programs, never.".into());
     }
 
     let search = &config.search_url;
@@ -387,5 +447,22 @@ mod older_files {
         let config: CustomizationConfig = serde_json::from_str(source).unwrap();
         assert_eq!(config.performance.max_live_tabs, 2);
         assert!(!config.performance.software_rendering);
+        // Newer privacy settings take their defaults.
+        let privacy = &config.privacy;
+        assert_eq!(privacy.clipboard_clear_seconds, 30);
+        assert_eq!(privacy.ask_before_download, "all");
+        assert!(privacy.refused_permissions.contains(&"fonts".to_owned()));
+        assert!(!privacy.refused_permissions.contains(&"camera".to_owned()));
+        assert!(validate(&config).is_ok());
+    }
+
+    #[test]
+    fn unknown_permissions_and_download_modes_are_rejected() {
+        let mut config = CustomizationConfig::default();
+        config.privacy.refused_permissions.push("everything".into());
+        assert!(validate(&config).is_err());
+        let mut config = CustomizationConfig::default();
+        config.privacy.ask_before_download = "sometimes".into();
+        assert!(validate(&config).is_err());
     }
 }

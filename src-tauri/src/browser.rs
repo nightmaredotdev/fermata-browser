@@ -988,6 +988,7 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
     })
     .ok_or("Browser state is unavailable.")?;
     toolbar::config_changed();
+    window::hide_from_capture(saved.privacy.hide_from_capture);
     let background = toolbar::view_background();
     for view in &views {
         if blocking_changed {

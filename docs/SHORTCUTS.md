@@ -44,7 +44,9 @@ close it by itself. Closing Still always clears browsing data. After `Alt+Tab`, 
 - **Settings icon** opens the settings menu: theme, tabs kept in RAM, reduced
   webpage motion, blocking, software rendering, encrypted DNS, forgetting sites that
   are not open in a tab, JavaScript, strict HTTPS, WebRTC through the main route
-  only, and no referrer to other sites. A choice applies and saves at once.
+  only, no referrer to other sites, hiding from screenshots and screen sharing,
+  clearing copied addresses, permissions refused without asking, and which
+  downloads ask first. A choice applies and saves at once.
 
 ## Keyboard and mouse parity
 
