@@ -708,7 +708,11 @@ fn size_text(bytes: i64) -> Option<String> {
     let bytes = u64::try_from(bytes).ok().filter(|bytes| *bytes > 0)?;
     let units = [("GB", 1u64 << 30), ("MB", 1 << 20), ("KB", 1 << 10)];
     Some(match units.iter().find(|(_, size)| bytes >= *size) {
-        Some((unit, size)) => format!("{:.1} {unit}", bytes as f64 / *size as f64),
+        // Whole numbers only: formatting floats would add about 10 KB to the exe.
+        Some((unit, size)) => {
+            let tenths = (u128::from(bytes) * 10 + u128::from(*size) / 2) / u128::from(*size);
+            format!("{}.{} {unit}", tenths / 10, tenths % 10)
+        }
         None => format!("{bytes} bytes"),
     })
 }

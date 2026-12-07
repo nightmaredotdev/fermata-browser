@@ -14,7 +14,7 @@ and every process it started, three runs each.
 | Empty tab, idle | 142 MB, 7 processes | **2.1 MB, 1 process**, no CPU |
 | Wikipedia article | 250 MB | 206 MB |
 | YouTube 1080p fullscreen | 756 MB | 750 MB |
-| `still-browser.exe` | 2.46 MB + 0.94 MB installer | 0.54 MB, portable |
+| `still-browser.exe` | 2.46 MB + 0.94 MB installer | 0.55 MB, portable |
 | Threads in Still's own process | 27 | 4 idle |
 
 With software rendering on, a page uses roughly 47–173 MB less, at five to eight

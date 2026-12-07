@@ -1,0 +1,5 @@
+# The KeePassXC handshake's crypto (X25519, Poly1305) uses its plain code instead of
+# also carrying CPU-specific fast paths: the handshake takes microseconds either way,
+# and the exe is about 50 KB smaller. Read by every cargo command run inside this repo.
+[build]
+rustflags = ['--cfg', 'curve25519_dalek_backend="serial"', '--cfg', 'poly1305_force_soft']
