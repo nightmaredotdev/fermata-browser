@@ -120,6 +120,7 @@ fn finish_shutdown() {
 
 fn start() {
     let (folder, software) = state::with(|browser| {
+        crate::profile::prepare(&browser.config, &browser.config_dir, &browser.session_dir);
         (
             browser.session_dir.clone(),
             browser.config.performance.software_rendering,

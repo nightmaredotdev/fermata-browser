@@ -114,6 +114,7 @@ pub fn shortcut(name: &str) {
         "previousTab" => Action::Cycle(-1),
         "reopenTab" => Action::ReopenTab,
         "fillLogin" => return crate::keepass::fill(),
+        "devTools" => return open_dev_tools(),
         _ => return,
     };
     run(action);
@@ -474,6 +475,22 @@ fn has_pending(id: u64) -> bool {
 /// Activates the window's focus target after Alt+Tab or a taskbar click.
 pub fn restore_focus() {
     focus_active();
+}
+
+/// Opens WebView2's developer tools for the active page in their own window. Pages
+/// cannot open them, and the right-click "Inspect" item stays off: only the shortcut.
+fn open_dev_tools() {
+    match state::with(|browser| browser.active().and_then(|tab| tab.live_view())).flatten() {
+        Some(view) => unsafe {
+            // Off for every view (privacy.rs); WebView2 opens them only while on.
+            if let Ok(settings) = view.core.Settings() {
+                let _ = settings.SetAreDevToolsEnabled(true);
+                let _ = view.core.OpenDevToolsWindow();
+                let _ = settings.SetAreDevToolsEnabled(false);
+            }
+        },
+        None => toolbar::toast("Open a page first."),
+    }
 }
 
 /// Closes a tab and, if it was active, activates its opener or the tab before it.
