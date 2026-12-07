@@ -642,6 +642,22 @@ mod tests {
     }
 
     #[test]
+    fn x25519_matches_the_rfc_7748_test_vector() {
+        // The plain (serial) curve code is used (see .cargo/config.toml); KeePassXC
+        // must get the same keys any other X25519 implementation computes.
+        let hex = |text: &str| -> [u8; 32] {
+            std::array::from_fn(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).unwrap())
+        };
+        let alice = SecretKey::from(hex(
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+        ));
+        assert_eq!(
+            alice.public_key().as_bytes(),
+            &hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+        );
+    }
+
+    #[test]
     fn sealed_messages_round_trip() {
         let ours = SecretKey::from(random::<32>());
         let theirs = SecretKey::from(random::<32>());

@@ -1154,6 +1154,8 @@ pub fn normalize_input(input: &str, search_template: &str) -> Result<String, Str
     if value.is_empty() {
         return Ok(HOME_URL.into());
     }
+    let ascii = ascii_host(value);
+    let value = ascii.as_deref().unwrap_or(value);
     // `host:port` (e.g. `localhost:8080`) also parses as a URL with scheme `host`.
     let host_with_port = value.split_once(':').is_some_and(|(_, rest)| {
         let port = rest.split('/').next().unwrap_or_default();
@@ -1187,6 +1189,37 @@ pub fn normalize_input(input: &str, search_template: &str) -> Result<String, Str
         .map_err(|_| "The configured search address is not valid.".into())
 }
 
+/// A typed address with a non-ASCII domain (`münchen.de`) in its punycode form
+/// (`xn--mnchen-3ya.de`), which is how the engine names it too. The URL parser only
+/// takes ASCII domains: the full international domain support would add about 120 KB
+/// of Unicode tables to the exe. Text with spaces or without a dot is a search.
+fn ascii_host(value: &str) -> Option<String> {
+    if value.is_ascii() || value.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (scheme, rest) = match value.find("://") {
+        Some(at) => value.split_at(at + 3),
+        None => ("", value),
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, tail) = rest.split_at(end);
+    if host.is_ascii() || !host.contains('.') {
+        return None;
+    }
+    let labels = host
+        .to_lowercase()
+        .split('.')
+        .map(|label| {
+            if label.is_ascii() {
+                Some(label.to_owned())
+            } else {
+                idna::punycode::encode_str(label).map(|code| format!("xn--{code}"))
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(format!("{scheme}{}{tail}", labels.join(".")))
+}
+
 fn display_title_from_url(value: &str) -> String {
     if value == HOME_URL {
         return "New tab".into();
@@ -1202,6 +1235,25 @@ mod tests {
     use super::*;
 
     use crate::customization::DEFAULT_SEARCH_URL as SEARCH;
+
+    #[test]
+    fn international_domains_become_punycode() {
+        assert_eq!(
+            normalize_input("münchen.de/straße?q=1", SEARCH).unwrap(),
+            "https://xn--mnchen-3ya.de/stra%C3%9Fe?q=1"
+        );
+        assert_eq!(
+            normalize_input("https://Ñandú.es", SEARCH).unwrap(),
+            "https://xn--and-6ma2c.es/"
+        );
+        // Searches stay searches.
+        assert!(normalize_input("café", SEARCH)
+            .unwrap()
+            .contains("q=caf%C3%A9"));
+        assert!(normalize_input("qué es esto.", SEARCH)
+            .unwrap()
+            .contains("q=qu%C3%A9+es+esto."));
+    }
 
     #[test]
     fn plain_http_pages_are_tried_over_https_first() {
