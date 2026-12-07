@@ -11,6 +11,7 @@ mod keepass;
 mod memory;
 mod privacy;
 mod profile;
+mod split;
 mod state;
 mod toolbar;
 mod window;

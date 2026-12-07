@@ -263,6 +263,13 @@ pub fn set_fullscreen(on: bool) {
     }
 }
 
+fn client_point(lparam: LPARAM) -> POINT {
+    POINT {
+        x: (lparam.0 & 0xffff) as u16 as i16 as i32,
+        y: ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32,
+    }
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -344,7 +351,31 @@ unsafe extern "system" fn window_proc(
             let brush = CreateSolidBrush(toolbar::background());
             FillRect(dc, &paint.rcPaint, brush);
             let _ = DeleteObject(brush.into());
+            crate::split::paint(dc);
             let _ = EndPaint(hwnd, &paint);
+            return LRESULT(0);
+        }
+        // The window itself only shows between and behind pages: the line of a split
+        // and empty split pages.
+        WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
+            let mut point = POINT::default();
+            if GetCursorPos(&mut point).is_ok()
+                && ScreenToClient(hwnd, &mut point).as_bool()
+                && crate::split::cursor_at(point)
+            {
+                return LRESULT(1);
+            }
+        }
+        WM_LBUTTONDOWN => {
+            crate::split::press(client_point(lparam));
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            crate::split::drag(client_point(lparam));
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            crate::split::release();
             return LRESULT(0);
         }
         WM_SETFOCUS => {

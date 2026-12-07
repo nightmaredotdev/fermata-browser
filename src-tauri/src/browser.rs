@@ -5,7 +5,7 @@
 use crate::{
     customization::{self, CustomizationConfig},
     engine, memory, privacy,
-    state::{self, Browser, Tab, View, ViewState, HOME_URL},
+    state::{self, Browser, Split, Tab, View, ViewState, HOME_URL},
     toolbar, window,
 };
 use std::{
@@ -60,6 +60,21 @@ pub enum Action {
     WarmUp,
     /// Typing ended without opening anything; the hidden view is dropped again.
     CoolDown,
+    /// Shows the active tab beside the tab on one side (`after`: right or below). On a
+    /// split, the same direction ends it and the other turns it.
+    Split {
+        side_by_side: bool,
+        after: bool,
+    },
+    /// A tab dragged onto a page: the two share the page area.
+    SplitWith {
+        target: u64,
+        dragged: u64,
+        side_by_side: bool,
+        after: bool,
+    },
+    /// Ends the split, keeping this tab (if given) as the active one.
+    Unsplit(Option<u64>),
 }
 
 /// A popup waiting for its view; WebView2 loads the popup's page into it.
@@ -115,6 +130,22 @@ pub fn shortcut(name: &str) {
         "reopenTab" => Action::ReopenTab,
         "fillLogin" => return crate::keepass::fill(),
         "devTools" => return open_dev_tools(),
+        "splitRight" => Action::Split {
+            side_by_side: true,
+            after: true,
+        },
+        "splitLeft" => Action::Split {
+            side_by_side: true,
+            after: false,
+        },
+        "splitBelow" => Action::Split {
+            side_by_side: false,
+            after: true,
+        },
+        "splitAbove" => Action::Split {
+            side_by_side: false,
+            after: false,
+        },
         _ => return,
     };
     run(action);
@@ -176,8 +207,150 @@ fn perform_inner(action: Action) -> Result<(), String> {
             }
         }
         Action::CoolDown => close_empty_views(true),
+        Action::Split {
+            side_by_side,
+            after,
+        } => split_active(side_by_side, after)?,
+        Action::SplitWith {
+            target,
+            dragged,
+            side_by_side,
+            after,
+        } => {
+            if target != dragged {
+                pair(target, dragged, side_by_side, after, dragged)?;
+            }
+        }
+        Action::Unsplit(keep) => {
+            // The kept tab becomes active first, so the other is the one that may sleep.
+            if let Some(id) = keep {
+                activate(id)?;
+            }
+            set_split(None);
+        }
     }
     Ok(())
+}
+
+fn split_active(side_by_side: bool, after: bool) -> Result<(), String> {
+    let active = active_id().ok_or("Open a tab first.")?;
+    if let Some(split) = state::with(|browser| browser.shown_split()).flatten() {
+        set_split((split.side_by_side != side_by_side).then_some(Split {
+            side_by_side,
+            ..split
+        }));
+        return Ok(());
+    }
+    let neighbour = state::with(|browser| {
+        let index = browser.tabs.iter().position(|tab| tab.id == active)?;
+        let other = if after {
+            index + 1
+        } else {
+            index.checked_sub(1)?
+        };
+        browser.tabs.get(other).map(|tab| tab.id)
+    })
+    .flatten();
+    // With no tab on that side, nothing happens.
+    match neighbour {
+        Some(other) => pair(active, other, side_by_side, after, active),
+        None => Ok(()),
+    }
+}
+
+/// Shows `keep` and `other` together, `other` right of or below it when `other_after`,
+/// and activates `focus`. Any earlier split ends.
+fn pair(
+    keep: u64,
+    other: u64,
+    side_by_side: bool,
+    other_after: bool,
+    focus: u64,
+) -> Result<(), String> {
+    leave_fullscreen();
+    let (first, second) = if other_after {
+        (keep, other)
+    } else {
+        (other, keep)
+    };
+    state::with(|browser| {
+        browser.split = Some(Split {
+            first,
+            second,
+            side_by_side,
+            ratio: 0.5,
+        });
+    });
+    resize_views();
+    activate(focus)
+}
+
+/// Changes or ends the split and lays the views out again.
+fn set_split(split: Option<Split>) {
+    state::with(|browser| browser.split = split);
+    resize_views();
+    if split.is_none() {
+        // The tab that left the screen may be over the live-tab limit now.
+        sleep_pass();
+    }
+    sync_views();
+    window::repaint();
+}
+
+/// The tabs on screen: the active one and, in a split, its partner.
+fn shown_ids(browser: &Browser) -> Vec<u64> {
+    let Some(active) = browser.active() else {
+        return Vec::new();
+    };
+    let partner = browser
+        .shown_split()
+        .and_then(|split| split.partner(active.id));
+    std::iter::once(active.id).chain(partner).collect()
+}
+
+/// Requests views for the tabs on screen that have a page but no view.
+fn wake_shown() {
+    let asleep = state::with(|browser| {
+        shown_ids(browser)
+            .into_iter()
+            .filter(|id| {
+                browser
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.id == *id && !tab.has_view() && !tab.is_empty())
+            })
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    for id in asleep {
+        request_view(id, None);
+    }
+}
+
+/// A click in a split page: it becomes the active tab.
+pub fn view_focused(id: u64) {
+    let other_pane = state::with(|browser| {
+        browser.active().is_some_and(|tab| tab.id != id)
+            && browser.shown_split().is_some_and(|split| split.has(id))
+    })
+    .unwrap_or(false);
+    if other_pane {
+        run(Action::Activate(id));
+    }
+}
+
+/// Records a tab's page zoom so the toolbar can show it.
+pub fn zoom_changed(id: u64, zoom: f64) {
+    let changed = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        let changed = tab.zoom != zoom;
+        tab.zoom = zoom;
+        Some(changed)
+    })
+    .flatten();
+    if changed == Some(true) {
+        toolbar::refresh();
+    }
 }
 
 fn after_change() {
@@ -357,18 +530,22 @@ fn view_created(
         let message = format!("Could not secure the tab view: {error}");
         return view_failed(id, token, &message, popup);
     }
-    unsafe {
-        let _ = view.controller.SetBounds(view_rect(id));
-        let _ = view.controller.SetIsVisible(false);
-    }
-    let url = state::with(|browser| {
+    let (url, zoom) = state::with(|browser| {
         let tab = browser.tab(id)?;
         tab.view = ViewState::Live(view.clone());
         tab.shown = false;
-        Some(tab.url.clone())
+        Some((tab.url.clone(), tab.zoom))
     })
     .flatten()
-    .unwrap_or_default();
+    .unwrap_or_else(|| (String::new(), 1.0));
+    unsafe {
+        let _ = view.controller.SetBounds(view_rect(id));
+        let _ = view.controller.SetIsVisible(false);
+        // A tab that slept keeps the zoom it had.
+        if zoom != 1.0 {
+            let _ = view.controller.SetZoomFactor(zoom);
+        }
+    }
     if popup.borrow().is_some() {
         finish_popup(popup, Some(&view.core));
     } else if url != HOME_URL {
@@ -385,16 +562,21 @@ fn view_created(
     after_change();
 }
 
-/// Shows the active tab's view and hides and pauses the others. Hidden views of empty
-/// background tabs (left from typing) are dropped.
+/// Shows the active tab's view (and its split partner's) and hides and pauses the
+/// others. A fullscreen page hides its partner. Hidden views of empty background tabs
+/// (left from typing) are dropped.
 fn sync_views() {
     close_empty_views(false);
     let changes = state::with(|browser| {
+        let shown = shown_ids(browser);
+        let fullscreen = browser.fullscreen;
         browser
             .tabs
             .iter_mut()
             .filter_map(|tab| {
-                let want = tab.active && !tab.is_empty();
+                let want = shown.contains(&tab.id)
+                    && !tab.is_empty()
+                    && fullscreen.is_none_or(|id| id == tab.id);
                 let view = tab.live_view()?;
                 (tab.shown != want).then(|| {
                     tab.shown = want;
@@ -521,22 +703,30 @@ fn close_tab(id: u64, remember: bool) {
                 other.opener = None;
             }
         }
+        // Closing either side of a split ends it; the other side takes over.
+        let partner = browser.split.and_then(|split| split.partner(tab.id));
+        if partner.is_some() {
+            browser.split = None;
+        }
         let next = tab.active.then(|| {
-            let next_index = tab
-                .opener
-                .and_then(|opener| browser.tabs.iter().position(|other| other.id == opener))
+            let next_index = partner
+                .or(tab.opener)
+                .and_then(|other_id| browser.tabs.iter().position(|other| other.id == other_id))
                 .unwrap_or_else(|| index.saturating_sub(1).min(browser.tabs.len() - 1));
             browser.tabs[next_index].id
         });
         let forget = browser.config.privacy.forget_closed_sites;
         // Not through the closing page: it is gone before the cookie list arrives.
         let through = browser.tabs.iter().find_map(Tab::live_view);
-        Some((tab.live_view(), next, forget, through))
+        Some((tab.live_view(), next, forget, through, partner.is_some()))
     })
     .flatten();
-    let Some((view, next, forget, through)) = closed else {
+    let Some((view, next, forget, through, unsplit)) = closed else {
         return;
     };
+    if unsplit {
+        resize_views();
+    }
     if forget {
         privacy::forget_unopened_sites(through.as_ref().map(|view| &view.core));
     }
@@ -569,15 +759,7 @@ fn activate(id: u64) -> Result<(), String> {
         leave_fullscreen();
     }
     sleep_pass();
-    let needs_view = state::with(|browser| {
-        browser
-            .tab(id)
-            .is_some_and(|tab| !tab.has_view() && !tab.is_empty())
-    })
-    .unwrap_or(false);
-    if needs_view {
-        request_view(id, None);
-    }
+    wake_shown();
     sync_views();
     focus_active();
     Ok(())
@@ -648,12 +830,18 @@ fn sleep_pass() -> bool {
             return Vec::new();
         }
         candidates.sort_by_key(|(_, last_active)| *last_active);
-        // The active tab counts even while its view is still being made.
+        // The active tab counts even while its view is still being made, and the two
+        // tabs of a split count as one.
+        let split = browser.split;
+        let in_split = |tab: &Tab| split.is_some_and(|split| split.has(tab.id));
+        let live = |tab: &&Tab| (tab.has_view() || tab.active) && !tab.is_empty();
         let live_count = browser
             .tabs
             .iter()
-            .filter(|tab| (tab.has_view() || tab.active) && !tab.is_empty())
-            .count();
+            .filter(live)
+            .filter(|tab| !in_split(tab))
+            .count()
+            + usize::from(browser.tabs.iter().filter(live).any(in_split));
         let overflow = live_count.saturating_sub(max_live);
         let pressure = memory::is_under_pressure();
         let now = Instant::now();
@@ -667,6 +855,13 @@ fn sleep_pass() -> bool {
             })
             .map(|(_, (id, _))| *id)
             .collect::<Vec<_>>();
+        // A split off screen sleeps as a whole, like the one tab it counts as.
+        let partners = selected
+            .iter()
+            .filter_map(|id| split.and_then(|split| split.partner(*id)))
+            .filter(|id| candidates.iter().any(|(candidate, _)| candidate == id))
+            .collect::<Vec<_>>();
+        let selected = [selected, partners].concat();
         let mut views = Vec::new();
         for tab in &mut browser.tabs {
             if selected.contains(&tab.id) {
@@ -692,10 +887,11 @@ fn sleep_pass() -> bool {
     !views.is_empty()
 }
 
-/// Background tabs that may sleep: not active, awake, with a page, not downloading,
+/// Background tabs that may sleep: not on screen, awake, with a page, not downloading,
 /// and not part of an open popup and its opener.
 fn can_sleep(browser: &Browser, tab: &Tab) -> bool {
     !tab.active
+        && !browser.shown_split().is_some_and(|split| split.has(tab.id))
         && tab.has_view()
         && !tab.is_empty()
         && tab.downloads == 0
@@ -738,14 +934,18 @@ pub fn sleep_timer() {
     after_change();
 }
 
-/// The area a tab's view covers: below the toolbar, or the whole window in fullscreen.
+/// The area a tab's view covers: below the toolbar (its half of it in a split), or the
+/// whole window in fullscreen.
 fn view_rect(id: u64) -> RECT {
-    let mut rect = window::client_rect();
-    let fullscreen = state::with(|browser| browser.fullscreen == Some(id)).unwrap_or(false);
-    if !fullscreen {
-        rect.top = toolbar::height_px().min(rect.bottom);
+    let (fullscreen, split) =
+        state::with(|browser| (browser.fullscreen == Some(id), browser.split))
+            .unwrap_or((false, None));
+    if fullscreen {
+        return window::client_rect();
     }
-    rect
+    split
+        .and_then(|split| crate::split::pane_of(id, &split))
+        .unwrap_or_else(crate::split::page_area)
 }
 
 /// Keeps live views sized to the window; called when the window resizes.
@@ -787,7 +987,12 @@ pub fn window_moved() {
 pub fn set_fullscreen(id: u64, on: bool) {
     let changed = state::with(|browser| {
         let active = browser.active().is_some_and(|tab| tab.id == id);
-        if on && active {
+        let paired = browser.shown_split().is_some_and(|split| split.has(id));
+        if on && (active || paired) {
+            // A page of a split going fullscreen becomes the active tab.
+            for tab in &mut browser.tabs {
+                tab.active = tab.id == id;
+            }
             browser.fullscreen = Some(id);
         } else if !on && browser.fullscreen == Some(id) {
             browser.fullscreen = None;
@@ -803,6 +1008,8 @@ pub fn set_fullscreen(id: u64, on: bool) {
     window::set_fullscreen(on);
     toolbar::set_visible(!on);
     resize_views();
+    sync_views();
+    toolbar::refresh();
 }
 
 /// Leaves fullscreen before another tab is shown.
@@ -901,22 +1108,15 @@ pub fn address_changed(id: u64, url: &Url) {
 /// The engine's browser process crashed; every view is gone. The active page opens
 /// again, which starts a new engine.
 pub fn engine_lost() {
-    let active = state::with(|browser| {
+    state::with(|browser| {
         for tab in &mut browser.tabs {
             tab.view = ViewState::None;
             tab.shown = false;
             tab.loading = false;
         }
-        browser
-            .active()
-            .filter(|tab| !tab.is_empty())
-            .map(|tab| tab.id)
-    })
-    .flatten();
+    });
     toolbar::toast("The browser engine stopped and was restarted.");
-    if let Some(id) = active {
-        request_view(id, None);
-    }
+    wake_shown();
     after_change();
 }
 
@@ -946,16 +1146,7 @@ fn restart_engine() {
         close_view(view);
     }
     engine::stop_now();
-    let active = state::with(|browser| {
-        browser
-            .active()
-            .filter(|tab| !tab.is_empty())
-            .map(|tab| tab.id)
-    })
-    .flatten();
-    if let Some(id) = active {
-        request_view(id, None);
-    }
+    wake_shown();
 }
 
 /// Saves changed settings and applies them to live tabs and the toolbar.
