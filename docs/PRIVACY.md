@@ -148,9 +148,14 @@ abandoned profiles are removed before a later session starts.
   covers addresses copied from the address bar and text copied in pages (`Ctrl+C`,
   right-click Copy and sites' own "Copy" buttons).
 - Address-bar copies are also kept out of Windows' clipboard history (`Win+V`), cloud
-  clipboard sync and clipboard managers. Page copies cannot be: the engine puts them
-  on the clipboard itself, and Windows records them before Still could mark them.
-  With Windows' clipboard history off (its default), nothing records them.
+  clipboard sync and clipboard managers. Page copies cannot be marked that way (the
+  engine puts them on the clipboard itself, and Windows records them before Still
+  could), so with clipboard history on, Still deletes their entries from it the
+  moment Windows records them (within about 15 ms when measured). They are matched
+  by their text, so other apps' entries stay; an image is matched as the newest entry
+  without text. Cloud sync, if set to sync automatically, may already have sent them;
+  clipboard manager apps see them. Page copies also carry the page's address
+  (Chromium's "source URL"), which the 10-second clearing removes with them.
 - "Hide from screenshots and screen sharing" (a setting, off by default) leaves
   Still's window, page included, out of screenshots, recordings and screen sharing,
   so sharing the whole screen does not show it. Still's own screenshots then miss it
