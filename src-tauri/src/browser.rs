@@ -969,6 +969,7 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
         // These are read when the engine starts (see profile.rs), so it restarts.
         let restart = old.performance.software_rendering != saved.performance.software_rendering
             || old.privacy.encrypted_dns != saved.privacy.encrypted_dns
+            || old.privacy.webrtc_main_route_only != saved.privacy.webrtc_main_route_only
             || blocking_changed;
         let javascript_changed = old.webpage.javascript != saved.webpage.javascript;
         browser.set_config(saved.clone());

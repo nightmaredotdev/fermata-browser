@@ -1095,6 +1095,18 @@ mod native {
             w!("Forget sites that are not open in a tab"),
         );
         let _ = AppendMenuW(menu, item(config.webpage.javascript), 35, w!("JavaScript"));
+        let _ = AppendMenuW(
+            menu,
+            item(config.privacy.strict_https),
+            36,
+            w!("Strict HTTPS (refuse sites without it)"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            item(config.privacy.webrtc_main_route_only),
+            37,
+            w!("WebRTC through the main route only (VPN)"),
+        );
 
         let mut point = POINT {
             x: anchor.right,
@@ -1125,6 +1137,8 @@ mod native {
             33 => config.privacy.encrypted_dns = !config.privacy.encrypted_dns,
             34 => config.privacy.forget_closed_sites = !config.privacy.forget_closed_sites,
             35 => config.webpage.javascript = !config.webpage.javascript,
+            36 => config.privacy.strict_https = !config.privacy.strict_https,
+            37 => config.privacy.webrtc_main_route_only = !config.privacy.webrtc_main_route_only,
             _ => return,
         }
         browser::run(Action::Preferences(Box::new(config)));

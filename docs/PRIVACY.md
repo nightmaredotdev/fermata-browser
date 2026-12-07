@@ -61,12 +61,15 @@ abandoned profiles are removed before a later session starts.
 - DNS lookups are encrypted and go to Quad9 (`dns.quad9.net`, a non-profit that keeps
   no IP addresses) instead of the network's resolver, so the network provider does
   not see which sites are looked up. There is no fallback to unencrypted DNS. A
-  setting; on by default.
+  setting; on by default. With it, connections also hide the site's name where the
+  site supports it (Encrypted Client Hello), so the provider does not see it there
+  either; measured on Cloudflare and tls-ech.dev.
 - HTTPS first: a plain-HTTP address is loaded over HTTPS. If that fails, or the page
   has not started loading within 3 seconds, it loads over HTTP and a notice says the
   site is not encrypted; that host then stays on HTTP until Still closes. Home-network
   addresses (`localhost`, private IPs, `.local`) and addresses with their own port are
-  left alone.
+  left alone. With strict HTTPS (a setting, off by default) a site without HTTPS is
+  refused instead.
 - Sites are told Still is Microsoft Edge, which it is underneath: WebView2's extra
   "Microsoft Edge WebView2" brand is left out of the client hints (`Sec-CH-UA`
   headers and `navigator.userAgentData`, in pages, frames and workers), so Still is
@@ -77,9 +80,12 @@ abandoned profiles are removed before a later session starts.
   from a page's address before it loads, so neither the site nor its scripts see them.
 - No link-click pings (`<a ping>`), and no preloading or pre-resolving of pages that
   were not opened.
-- Only sites open in a tab (awake or asleep) keep their cookies. After a page loads
-  or a tab closes, cookies of every other site are deleted: sites whose last tab
-  closed, and sites a page only passed through, such as a tracker that redirects to
+- Only sites open in a tab (awake or asleep) keep their cookies and storage. After a
+  page loads or a tab closes, every other site's cookies are deleted, and the
+  storage (local storage, IndexedDB, caches, service workers) of the sites this
+  session used is cleared, including what frames from other sites (trackers
+  embedded in a page) kept under that page's site. That covers sites whose last tab
+  closed and sites a page only passed through, such as a tracker that redirects to
   the real page to set its own cookie on the way ("bounce tracking"). A setting; on
   by default. Sign-ins that rely on another site's cookies (signing in through a
   different company's account) may not last with it on.
@@ -94,6 +100,10 @@ abandoned profiles are removed before a later session starts.
   ad/tracker blocking switch.
 - JavaScript can be switched off in the settings menu; pages then load without
   running their scripts.
+- With "WebRTC through the main route only" (a setting, on by default) calls and
+  live video use only the network route Windows uses, so with a VPN on they cannot
+  reveal the real IP address through another one. Without camera or microphone
+  access pages get only the main route anyway.
 - Password autosave and general autofill disabled at generic and native layers.
 - Browser extensions, separate popup windows, page developer tools, host objects,
   and page web messaging disabled. Downloads go to the Downloads folder and no
@@ -144,8 +154,8 @@ are not on Still's compact block list, so they load.
 Third-party cookie blocking is Chromium's own; third-party storage is already
 partitioned per site by WebView2. It is not a claim that every future storage
 mechanism or site workaround (such as redirect "bounce" tracking) is defeated.
-Forgetting sites removes their cookies; their other site storage stays until Still
-closes.
+Forgetting sites does not clear the HTTP cache, which WebView2 already keeps apart
+per site and deletes when Still closes.
 The compact blocker intentionally trades broad filter-list coverage for predictable
 startup and memory cost.
 

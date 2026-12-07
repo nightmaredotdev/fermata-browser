@@ -197,6 +197,11 @@ pub struct PrivacyDeclaration {
     /// Cookies of sites not open in any tab are deleted: after a site's last tab
     /// closes, and after pages a tab only passed through (redirect trackers).
     pub forget_closed_sites: bool,
+    /// A site without HTTPS is refused instead of loading over plain HTTP.
+    pub strict_https: bool,
+    /// WebRTC (calls, live video) uses only the main network route, so with a VPN on it
+    /// cannot reveal the real IP address through another one. Applies from the next start.
+    pub webrtc_main_route_only: bool,
 }
 
 impl Default for PrivacyDeclaration {
@@ -209,6 +214,8 @@ impl Default for PrivacyDeclaration {
             telemetry: false,
             encrypted_dns: true,
             forget_closed_sites: true,
+            strict_https: false,
+            webrtc_main_route_only: true,
         }
     }
 }

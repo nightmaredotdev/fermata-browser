@@ -43,7 +43,8 @@ close it by itself. Closing Still always clears browsing data. After `Alt+Tab`, 
 - **Drag** the top bar to move the window.
 - **Settings icon** opens the settings menu: theme, tabs kept in RAM, reduced
   webpage motion, blocking, software rendering, encrypted DNS, forgetting sites that
-  are not open in a tab, and JavaScript. A choice applies and saves at once.
+  are not open in a tab, JavaScript, strict HTTPS, and WebRTC through the main route
+  only. A choice applies and saves at once.
 
 ## Keyboard and mouse parity
 
