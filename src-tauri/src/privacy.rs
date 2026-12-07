@@ -622,20 +622,16 @@ fn read_brands(core: &ICoreWebView2) {
     }
 }
 
-/// The page colour scheme sites are told (`prefers-color-scheme`). Only sites with
-/// their own light and dark designs change; others look as their authors made them.
-pub fn set_color_scheme(core: &ICoreWebView2, theme: &str) {
-    let scheme = match theme {
-        "dark" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
-        "light" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
-        _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
-    };
+/// Sites are told Still is dark (`prefers-color-scheme`), like its toolbar. Only sites
+/// with their own light and dark designs change; others look as their authors made
+/// them. To test a site's light design, use the developer tools' Rendering panel.
+fn set_color_scheme(core: &ICoreWebView2) {
     unsafe {
         if let Ok(profile) = core
             .cast::<ICoreWebView2_13>()
             .and_then(|core| core.Profile())
         {
-            let _ = profile.SetPreferredColorScheme(scheme);
+            let _ = profile.SetPreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK);
         }
     }
 }
@@ -840,8 +836,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         }
 
         as_edge(core);
-        let theme = state::with(|browser| browser.config.appearance.theme.clone());
-        set_color_scheme(core, theme.as_deref().unwrap_or("system"));
+        set_color_scheme(core);
 
         let settings = core.Settings()?;
         let settings4: ICoreWebView2Settings4 = settings.cast()?;
@@ -1094,7 +1089,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         )?;
 
         // Downloads go to the Downloads folder without WebView2's download panel, after
-        // asking first if the settings say so (see `ask_downloads`).
+        // asking first (see `ask_downloads`).
         let core4: ICoreWebView2_4 = core.cast()?;
         core4.add_DownloadStarting(
             &DownloadStartingEventHandler::create(Box::new(move |sender, args| {
@@ -1104,12 +1099,6 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 args.SetHandled(true)?;
                 let name = download_name(&args);
                 let runnable = is_runnable(&name);
-                let mode =
-                    state::with(|browser| browser.config.privacy.ask_before_download.clone())
-                        .unwrap_or_default();
-                if mode == "never" || (mode == "programs" && !runnable) {
-                    return start_download(tab, &args);
-                }
                 let operation = args.DownloadOperation()?;
                 let from = read_uri(|raw| operation.Uri(raw))
                     .filter(|url| url.host_str().is_some())
@@ -1245,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn programs_and_scripts_ask_before_downloading() {
+    fn programs_and_scripts_are_warned_about() {
         for name in [
             "setup.EXE",
             "run.ps1",

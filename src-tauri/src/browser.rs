@@ -854,17 +854,16 @@ pub fn page_started(id: u64) {
 
 pub fn page_finished(id: u64) {
     let found = state::with(|browser| {
-        let style = browser.page_style.clone();
         let tab = browser.tab(id)?;
         tab.loading = false;
         if tab.title.trim().is_empty() {
             tab.title = display_title_from_url(&tab.url);
         }
-        Some((style, tab.live_view()))
+        Some(tab.live_view())
     })
     .flatten();
-    if let Some((style, Some(view))) = found {
-        privacy::run_script(&view.core, &style);
+    if let Some(Some(view)) = found {
+        privacy::run_script(&view.core, PAGE_STYLE);
     }
     toolbar::refresh();
 }
@@ -963,7 +962,7 @@ fn restart_engine() {
 fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
     let config_dir = state::with(|browser| browser.config_dir.clone()).unwrap_or_default();
     let saved = customization::save(&config_dir, config)?;
-    let (views, style, blocking_changed, restart, javascript_changed) = state::with(|browser| {
+    let (views, blocking_changed, restart, javascript_changed) = state::with(|browser| {
         let old = &browser.config;
         let blocking_changed = browser.blocking() != saved.privacy.aggressive_ad_tracker_blocking;
         // These are read when the engine starts (see profile.rs), so it restarts.
@@ -978,16 +977,9 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
             .iter()
             .filter_map(Tab::live_view)
             .collect::<Vec<_>>();
-        (
-            views,
-            browser.page_style.clone(),
-            blocking_changed,
-            restart,
-            javascript_changed,
-        )
+        (views, blocking_changed, restart, javascript_changed)
     })
     .ok_or("Browser state is unavailable.")?;
-    toolbar::config_changed();
     window::hide_from_capture(saved.privacy.hide_from_capture);
     let background = toolbar::view_background();
     for view in &views {
@@ -997,8 +989,6 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 saved.privacy.aggressive_ad_tracker_blocking,
             );
         }
-        privacy::run_script(&view.core, &style);
-        privacy::set_color_scheme(&view.core, &saved.appearance.theme);
         if javascript_changed && !restart {
             unsafe {
                 if let Ok(settings) = view.core.Settings() {
@@ -1055,21 +1045,13 @@ pub fn shutdown() {
 /// Reduced motion for pages. The colour scheme is not forced on pages: sites are only
 /// told the preferred one (see `privacy::set_color_scheme`), since forcing it turned the
 /// default text white on sites that paint their own light background.
-pub fn webpage_style_script(config: &CustomizationConfig) -> String {
-    let reduce_motion = if config.webpage.reduce_motion {
-        "style.textContent='*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}';"
-    } else {
-        "style.remove();"
-    };
-    format!(
-        r#"(() => {{
-  const root = document.documentElement;
-  let style = document.getElementById('__still_safe_page_style');
-  if (!style) {{ style = document.createElement('style'); style.id = '__still_safe_page_style'; root.append(style); }}
-  {reduce_motion}
-}})();"#
-    )
-}
+const PAGE_STYLE: &str = r#"(() => {
+  if (document.getElementById('__still_safe_page_style')) return;
+  const style = document.createElement('style');
+  style.id = '__still_safe_page_style';
+  style.textContent = '*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}';
+  document.documentElement.append(style);
+})();"#;
 
 /// Links that ask for a new window (middle-click, Ctrl+click, target=_blank) become
 /// a sleeping tab: only the URL is stored, so nothing loads until it is opened.
@@ -1312,8 +1294,7 @@ mod tests {
 
     #[test]
     fn page_style_has_no_home_page_handling() {
-        let script = webpage_style_script(&CustomizationConfig::default());
-        assert!(!script.contains("colorScheme"));
-        assert!(!script.contains("home.html"));
+        assert!(!PAGE_STYLE.contains("colorScheme"));
+        assert!(!PAGE_STYLE.contains("home.html"));
     }
 }

@@ -41,12 +41,11 @@ close it by itself. Closing Still always clears browsing data. After `Alt+Tab`, 
 - **Scroll wheel** over the tab strip slides it sideways, only when there are more
   tabs than fit.
 - **Drag** the top bar to move the window.
-- **Settings icon** opens the settings menu: theme, tabs kept in RAM, reduced
-  webpage motion, blocking, software rendering, encrypted DNS, forgetting sites that
-  are not open in a tab, JavaScript, strict HTTPS, WebRTC through the main route
-  only, no referrer to other sites, hiding from screenshots and screen sharing,
-  clearing copied addresses, permissions refused without asking, and which
-  downloads ask first. A choice applies and saves at once.
+- **Settings icon** opens the settings menu: tabs kept in RAM, blocking, software
+  rendering, encrypted DNS, forgetting sites that are not open in a tab, JavaScript,
+  strict HTTPS, WebRTC through the main route only, no referrer to other sites,
+  hiding from screenshots and screen sharing, and permissions refused without
+  asking. A choice applies and saves at once.
 
 ## Keyboard and mouse parity
 

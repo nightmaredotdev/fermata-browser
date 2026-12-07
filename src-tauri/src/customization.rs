@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -10,7 +10,9 @@ pub const DEFAULT_SEARCH_URL: &str = "http://localhost:8080/search?q=%s";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct CustomizationConfig {
-    pub appearance: Appearance,
+    /// Removed setting (the theme is fixed dark); still accepted in older files.
+    #[serde(skip_serializing)]
+    pub appearance: IgnoredAny,
     pub webpage: Webpage,
     pub shortcuts: Shortcuts,
     pub performance: Performance,
@@ -22,7 +24,7 @@ pub struct CustomizationConfig {
 impl Default for CustomizationConfig {
     fn default() -> Self {
         Self {
-            appearance: Appearance::default(),
+            appearance: IgnoredAny,
             webpage: Webpage::default(),
             shortcuts: Shortcuts::default(),
             performance: Performance::default(),
@@ -34,22 +36,10 @@ impl Default for CustomizationConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct Appearance {
-    pub theme: String,
-}
-
-impl Default for Appearance {
-    fn default() -> Self {
-        Self {
-            theme: "dark".into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Webpage {
-    pub reduce_motion: bool,
+    /// Removed setting (reduced motion is always on); still accepted in older files.
+    #[serde(skip_serializing)]
+    pub reduce_motion: IgnoredAny,
     /// Off: pages load without running their scripts (Still's own scripts still run).
     pub javascript: bool,
 }
@@ -57,7 +47,7 @@ pub struct Webpage {
 impl Default for Webpage {
     fn default() -> Self {
         Self {
-            reduce_motion: true,
+            reduce_motion: IgnoredAny,
             javascript: true,
         }
     }
@@ -205,15 +195,16 @@ pub struct PrivacyDeclaration {
     /// Pages send their address (the Referer) only to their own site. Applies to
     /// tabs opened after the setting changes.
     pub no_cross_site_referrer: bool,
-    /// An address copied from the address bar is cleared from the clipboard after this
-    /// many seconds (0: kept), unless something else was copied since. Its copies are
-    /// always kept out of Windows' clipboard history and cloud sync.
-    pub clipboard_clear_seconds: u32,
+    /// Removed setting (copies are cleared after a fixed time, see `clipboard`); still
+    /// accepted in older files.
+    #[serde(skip_serializing)]
+    pub clipboard_clear_seconds: IgnoredAny,
     /// Permissions refused without asking (see `PERMISSIONS`); the rest are asked
     /// for, and an answer lasts until Still closes.
     pub refused_permissions: Vec<String>,
-    /// Which downloads ask first: "all", "programs" (programs and scripts) or "never".
-    pub ask_before_download: String,
+    /// Removed setting (every download asks first); still accepted in older files.
+    #[serde(skip_serializing)]
+    pub ask_before_download: IgnoredAny,
     /// Still's window is left out of screenshots, recordings and screen sharing.
     pub hide_from_capture: bool,
 }
@@ -232,14 +223,6 @@ pub const PERMISSIONS: &[(&str, &str, bool)] = &[
     ("downloads", "Several downloads at once", false),
 ];
 
-pub const ASK_BEFORE_DOWNLOAD: &[(&str, &str)] = &[
-    ("all", "Every file"),
-    ("programs", "Programs and scripts only"),
-    ("never", "Never"),
-];
-
-pub const CLIPBOARD_CLEAR_SECONDS: &[u32] = &[0, 10, 30, 60];
-
 impl Default for PrivacyDeclaration {
     fn default() -> Self {
         Self {
@@ -253,13 +236,13 @@ impl Default for PrivacyDeclaration {
             strict_https: false,
             webrtc_main_route_only: true,
             no_cross_site_referrer: false,
-            clipboard_clear_seconds: 30,
+            clipboard_clear_seconds: IgnoredAny,
             refused_permissions: PERMISSIONS
                 .iter()
                 .filter(|(_, _, refused)| *refused)
                 .map(|(name, _, _)| (*name).to_owned())
                 .collect(),
-            ask_before_download: "all".into(),
+            ask_before_download: IgnoredAny,
             hide_from_capture: false,
         }
     }
@@ -304,16 +287,7 @@ fn write_preferences(config_dir: &Path, config: &CustomizationConfig) -> Result<
 }
 
 fn validate(config: &CustomizationConfig) -> Result<(), String> {
-    if !matches!(
-        config.appearance.theme.as_str(),
-        "dark" | "light" | "system"
-    ) {
-        return Err("theme must be one of: dark, light, system.".into());
-    }
     let privacy = &config.privacy;
-    if privacy.clipboard_clear_seconds > 3600 {
-        return Err("clipboardClearSeconds must be at most 3600.".into());
-    }
     if let Some(unknown) = privacy
         .refused_permissions
         .iter()
@@ -322,12 +296,6 @@ fn validate(config: &CustomizationConfig) -> Result<(), String> {
         return Err(format!(
             "Unknown permission in refusedPermissions: {unknown}."
         ));
-    }
-    if !ASK_BEFORE_DOWNLOAD
-        .iter()
-        .any(|(value, _)| *value == privacy.ask_before_download)
-    {
-        return Err("askBeforeDownload must be one of: all, programs, never.".into());
     }
 
     let search = &config.search_url;
@@ -396,9 +364,6 @@ mod tests {
     #[test]
     fn settings_values_are_bounded() {
         let mut config = CustomizationConfig::default();
-        config.appearance.theme = "neon".into();
-        assert!(validate(&config).is_err());
-        let mut config = CustomizationConfig::default();
         config.performance.max_live_tabs = 40;
         assert!(validate(&config).is_err());
     }
@@ -430,8 +395,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_appearance_fields_are_still_rejected_on_save() {
-        let value = serde_json::json!({ "appearance": { "unexpected": true } });
+    fn unknown_fields_are_still_rejected() {
+        let value = serde_json::json!({ "webpage": { "unexpected": true } });
         assert!(serde_json::from_value::<CustomizationConfig>(value).is_err());
     }
 }
@@ -449,20 +414,31 @@ mod older_files {
         assert!(!config.performance.software_rendering);
         // Newer privacy settings take their defaults.
         let privacy = &config.privacy;
-        assert_eq!(privacy.clipboard_clear_seconds, 30);
-        assert_eq!(privacy.ask_before_download, "all");
         assert!(privacy.refused_permissions.contains(&"fonts".to_owned()));
         assert!(!privacy.refused_permissions.contains(&"camera".to_owned()));
         assert!(validate(&config).is_ok());
     }
 
     #[test]
-    fn unknown_permissions_and_download_modes_are_rejected() {
+    fn unknown_permissions_are_rejected() {
         let mut config = CustomizationConfig::default();
         config.privacy.refused_permissions.push("everything".into());
         assert!(validate(&config).is_err());
-        let mut config = CustomizationConfig::default();
-        config.privacy.ask_before_download = "sometimes".into();
-        assert!(validate(&config).is_err());
+    }
+
+    #[test]
+    fn removed_settings_still_load_and_are_not_written_back() {
+        let source = r#"{"appearance":{"theme":"light"},"webpage":{"reduceMotion":false},"privacy":{"clipboardClearSeconds":60,"askBeforeDownload":"never"}}"#;
+        let config: CustomizationConfig = serde_json::from_str(source).unwrap();
+        assert!(validate(&config).is_ok());
+        let written = serde_json::to_string(&config).unwrap();
+        for removed in [
+            "appearance",
+            "reduceMotion",
+            "clipboardClearSeconds",
+            "askBeforeDownload",
+        ] {
+            assert!(!written.contains(removed), "{removed} was written back");
+        }
     }
 }

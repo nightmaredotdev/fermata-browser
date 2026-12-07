@@ -83,7 +83,7 @@ Page fullscreen covers the monitor and hides the toolbar.
 
 GDI has no anti-aliasing, so each rounded shape and circle is drawn once at four
 times its size and averaged down into a small cached bitmap. Repaints copy the
-cached pieces; the cache is rebuilt when the theme or display scale changes.
+cached pieces; the cache is rebuilt when the display scale changes.
 
 ## Customization
 

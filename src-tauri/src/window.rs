@@ -105,6 +105,8 @@ pub fn create() -> Result<HWND, String> {
         )
         .map_err(|error| format!("Could not create the window: {error}"))?;
         MAIN.set(hwnd.0 as isize);
+        // Page copies are noticed so they can be cleared (see `clipboard`).
+        let _ = windows::Win32::System::DataExchange::AddClipboardFormatListener(hwnd);
         // Applies the frame without a title bar (see WM_NCCALCSIZE).
         let _ = SetWindowPos(
             hwnd,
@@ -374,15 +376,7 @@ unsafe extern "system" fn window_proc(
             }
             return LRESULT(0);
         }
-        WM_SETTINGCHANGE if lparam.0 != 0 => {
-            let name = PCWSTR(lparam.0 as *const u16);
-            if name
-                .to_string()
-                .is_ok_and(|name| name == "ImmersiveColorSet")
-            {
-                toolbar::config_changed();
-            }
-        }
+        WM_CLIPBOARDUPDATE => crate::clipboard::changed(),
         WM_CLOSE => {
             browser::shutdown();
             return LRESULT(0);

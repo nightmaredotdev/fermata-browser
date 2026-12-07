@@ -1,22 +1,27 @@
-//! Addresses copied from the address bar are kept out of Windows' clipboard history
-//! (Win+V), cloud clipboard sync and clipboard managers, the way KeePassXC copies
-//! passwords, and are cleared after a set time and when Still closes, unless something
-//! else was copied since.
+//! Copies are cleared from the clipboard after 10 seconds, as KeePassXC does with
+//! passwords, and when Still closes, unless something else was copied since. That
+//! covers addresses copied from the address bar and text copied in pages.
+//!
+//! Address-bar copies are also kept out of Windows' clipboard history (Win+V), cloud
+//! clipboard sync and clipboard managers. Page copies cannot be: the engine puts them
+//! on the clipboard itself, and Windows records them before Still could mark them.
 
 use crate::{state, window};
 use std::cell::Cell;
 use windows::core::w;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+    CloseClipboard, EmptyClipboard, GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 const UNICODE_TEXT: u32 = 13;
+const CLEAR_AFTER_MS: u32 = 10_000;
 
 thread_local! {
-    /// The clipboard's sequence number right after Still's last copy; 0 for none.
+    /// The clipboard's sequence number right after the last copy from Still; 0 for none.
     static OWN: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -64,12 +69,40 @@ pub fn copy(text: &str) {
             &0u32.to_le_bytes(),
         );
         let _ = CloseClipboard();
-        OWN.set(GetClipboardSequenceNumber());
     }
-    let seconds =
-        state::with(|browser| browser.config.privacy.clipboard_clear_seconds).unwrap_or(0);
-    if seconds > 0 {
-        window::set_timer(window::CLIPBOARD_TIMER, seconds.saturating_mul(1000));
+    remember();
+}
+
+/// Starts the clearing timer for what the clipboard holds now.
+fn remember() {
+    OWN.set(unsafe { GetClipboardSequenceNumber() });
+    window::set_timer(window::CLIPBOARD_TIMER, CLEAR_AFTER_MS);
+}
+
+/// The clipboard changed: if a page copied (the engine's browser process owns the
+/// clipboard), the copy is cleared later too.
+pub fn changed() {
+    let owner = unsafe { GetClipboardOwner() };
+    let Ok(owner) = owner else {
+        return;
+    };
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(owner, Some(&mut process)) };
+    let engine = state::with(|browser| {
+        browser
+            .tabs
+            .iter()
+            .find_map(crate::state::Tab::live_view)
+            .and_then(|view| {
+                let mut id = 0;
+                unsafe { view.core.BrowserProcessId(&mut id) }
+                    .ok()
+                    .map(|()| id)
+            })
+    })
+    .flatten();
+    if process != 0 && engine == Some(process) {
+        remember();
     }
 }
 

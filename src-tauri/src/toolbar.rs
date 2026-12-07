@@ -62,11 +62,10 @@ mod native {
     use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_COLOR;
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{
-        COLORREF, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+        COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetDoubleClickTime, GetKeyState, ReleaseCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
@@ -77,7 +76,6 @@ mod native {
     const WM_TABS: u32 = WM_APP + 1;
     const WM_TOAST: u32 = WM_APP + 2;
     const WM_FOCUS_ADDRESS: u32 = WM_APP + 3;
-    const WM_THEME: u32 = WM_APP + 4;
     const WM_SETTINGS: u32 = WM_APP + 5;
     // Edit control messages, defined here to avoid the large Win32_UI_Controls feature.
     const EM_GETSEL: u32 = 0x00b0;
@@ -89,7 +87,6 @@ mod native {
     const WM_MOUSELEAVE: u32 = 0x02a3;
     const TOAST_TIMER: usize = 1;
     const TOAST_FOR_MS: u32 = 3200;
-    const THEMES: [(&str, &str); 3] = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
     const LIVE_TAB_PRESETS: [usize; 4] = [1, 2, 4, 8];
 
     static TOOLBAR: AtomicIsize = AtomicIsize::new(0);
@@ -115,6 +112,7 @@ mod native {
         active_tab: u32,
     }
 
+    /// Still's only colours: the theme is fixed dark.
     const DARK: Palette = Palette {
         ink: 0xf1f1f1,
         muted: 0xa9a9a9,
@@ -122,15 +120,6 @@ mod native {
         shell: 0x171717,
         panel: 0x1d1d1d,
         active_tab: 0x252525,
-    };
-
-    const LIGHT: Palette = Palette {
-        ink: 0x1b1b1b,
-        muted: 0x686868,
-        faint: 0x8d8d8d,
-        shell: 0xeeeeee,
-        panel: 0xffffff,
-        active_tab: 0xe4e4e4,
     };
 
     impl Palette {
@@ -177,7 +166,6 @@ mod native {
         address_height: i32,
         tab_font: HFONT,
         toast_font: HFONT,
-        palette: Palette,
         panel_brush: HBRUSH,
         tabs: Vec<TabDto>,
         tab_rects: Vec<RECT>,
@@ -196,7 +184,7 @@ mod native {
     }
 
     impl Ui {
-        /// Drops the cached shapes after the theme or display scale changed.
+        /// Drops the cached shapes after the display scale changed.
         fn clear_shapes(&mut self) {
             for (_, bitmap) in self.shapes.drain(..) {
                 unsafe {
@@ -300,36 +288,6 @@ mod native {
         text.encode_utf16().collect()
     }
 
-    fn configured_theme() -> String {
-        state::with(|browser| browser.config.appearance.theme.clone()).unwrap_or_default()
-    }
-
-    fn palette_for(theme: &str) -> Palette {
-        match theme {
-            "light" => LIGHT,
-            "dark" => DARK,
-            _ if system_uses_light_theme() => LIGHT,
-            _ => DARK,
-        }
-    }
-
-    fn system_uses_light_theme() -> bool {
-        let mut value = 0u32;
-        let mut size = std::mem::size_of::<u32>() as u32;
-        let result = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-                w!("AppsUseLightTheme"),
-                RRF_RT_REG_DWORD,
-                None,
-                Some(std::ptr::from_mut(&mut value).cast()),
-                Some(&mut size),
-            )
-        };
-        result == ERROR_SUCCESS && value != 0
-    }
-
     fn hwnd_of(handle: &AtomicIsize) -> Option<HWND> {
         let value = handle.load(Ordering::Acquire);
         (value != 0).then_some(HWND(value as *mut _))
@@ -364,11 +322,6 @@ mod native {
         post(WM_SETTINGS);
     }
 
-    /// Re-reads the theme after the preferences or the system theme changed.
-    pub fn config_changed() {
-        post(WM_THEME);
-    }
-
     /// Hides the toolbar while a page is fullscreen.
     pub fn set_visible(visible: bool) {
         if let Some(hwnd) = hwnd_of(&TOOLBAR) {
@@ -384,7 +337,7 @@ mod native {
     }
 
     fn shell() -> u32 {
-        with(|ui| ui.palette.shell).unwrap_or(palette_for(&configured_theme()).shell)
+        DARK.shell
     }
 
     /// The window color behind the toolbar, which is all an empty tab shows.
@@ -482,7 +435,6 @@ mod native {
                 Ordering::Release,
             );
 
-            let palette = palette_for(&configured_theme());
             let ui = Ui {
                 hwnd,
                 edit,
@@ -492,8 +444,7 @@ mod native {
                 address_height: 0,
                 tab_font: HFONT::default(),
                 toast_font: HFONT::default(),
-                palette,
-                panel_brush: CreateSolidBrush(color(palette.panel)),
+                panel_brush: CreateSolidBrush(color(DARK.panel)),
                 tabs: Vec::new(),
                 tab_rects: Vec::new(),
                 scroll: 0,
@@ -651,7 +602,8 @@ mod native {
                 invalidate(hwnd);
             }
             WM_CTLCOLOREDIT => {
-                if let Some((palette, brush)) = with(|ui| (ui.palette, ui.panel_brush)) {
+                if let Some(brush) = with(|ui| ui.panel_brush) {
+                    let palette = DARK;
                     let dc = HDC(wparam.0 as *mut _);
                     SetTextColor(dc, color(palette.ink));
                     SetBkColor(dc, color(palette.panel));
@@ -737,21 +689,6 @@ mod native {
                     let _ = SetFocus(Some(edit));
                     SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                 }
-                return LRESULT(0);
-            }
-            WM_THEME => {
-                let palette = palette_for(&configured_theme());
-                if let Some(edit) = with(|ui| {
-                    ui.palette = palette;
-                    ui.clear_shapes();
-                    let _ = DeleteObject(ui.panel_brush.into());
-                    ui.panel_brush = CreateSolidBrush(color(palette.panel));
-                    ui.edit
-                }) {
-                    let _ = InvalidateRect(Some(edit), None, true);
-                }
-                invalidate(hwnd);
-                window::repaint();
                 return LRESULT(0);
             }
             WM_SETTINGS => {
@@ -1048,8 +985,9 @@ mod native {
         );
     }
 
-    /// The settings menu: theme, tabs kept in RAM, reduced motion, blocking, software
-    /// rendering and the privacy switches. Each choice is saved and applied at once.
+    /// The settings menu: tabs kept in RAM, blocking, software rendering, the privacy
+    /// switches and the permissions refused without asking. Each choice is saved and
+    /// applied at once.
     unsafe fn show_settings_menu(hwnd: HWND) {
         let Some(mut config) = state::with(|browser| browser.config.clone()) else {
             return;
@@ -1059,7 +997,7 @@ mod native {
         else {
             return;
         };
-        let (Ok(menu), Ok(themes), Ok(live_tabs)) =
+        let (Ok(menu), Ok(live_tabs), Ok(permissions)) =
             (CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu())
         else {
             return;
@@ -1071,14 +1009,6 @@ mod native {
                 MF_STRING
             }
         };
-        for (index, (value, label)) in THEMES.iter().enumerate() {
-            let _ = AppendMenuW(
-                themes,
-                item(config.appearance.theme == *value),
-                1 + index,
-                &HSTRING::from(*label),
-            );
-        }
         let current = config.performance.max_live_tabs;
         let mut counts = LIVE_TAB_PRESETS.to_vec();
         if !counts.contains(&current) {
@@ -1094,85 +1024,6 @@ mod native {
                 &HSTRING::from(label),
             );
         }
-        let _ = AppendMenuW(menu, MF_POPUP, themes.0 as usize, w!("Theme"));
-        let _ = AppendMenuW(menu, MF_POPUP, live_tabs.0 as usize, w!("Tabs kept in RAM"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(
-            menu,
-            item(config.webpage.reduce_motion),
-            30,
-            w!("Reduce webpage motion"),
-        );
-        let _ = AppendMenuW(
-            menu,
-            item(config.privacy.aggressive_ad_tracker_blocking),
-            31,
-            w!("Block ads, trackers && third-party cookies"),
-        );
-        let _ = AppendMenuW(
-            menu,
-            item(config.performance.software_rendering),
-            32,
-            w!("Software rendering (less RAM, more CPU)"),
-        );
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(
-            menu,
-            item(config.privacy.encrypted_dns),
-            33,
-            w!("Encrypted DNS (Quad9)"),
-        );
-        let _ = AppendMenuW(
-            menu,
-            item(config.privacy.forget_closed_sites),
-            34,
-            w!("Forget sites that are not open in a tab"),
-        );
-        let _ = AppendMenuW(menu, item(config.webpage.javascript), 35, w!("JavaScript"));
-        let _ = AppendMenuW(
-            menu,
-            item(config.privacy.strict_https),
-            36,
-            w!("Strict HTTPS (refuse sites without it)"),
-        );
-        let _ = AppendMenuW(
-            menu,
-            item(config.privacy.webrtc_main_route_only),
-            37,
-            w!("WebRTC through the main route only (VPN)"),
-        );
-        let _ = AppendMenuW(
-            menu,
-            item(config.privacy.no_cross_site_referrer),
-            38,
-            w!("No referrer to other sites"),
-        );
-        let _ = AppendMenuW(
-            menu,
-            item(config.privacy.hide_from_capture),
-            39,
-            w!("Hide from screenshots and screen sharing"),
-        );
-        // Submenus: clearing copied addresses, permissions refused without asking, and
-        // which downloads ask first.
-        let (Ok(clearing), Ok(permissions), Ok(downloads)) =
-            (CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu())
-        else {
-            let _ = DestroyMenu(menu);
-            return;
-        };
-        for (index, seconds) in crate::customization::CLIPBOARD_CLEAR_SECONDS
-            .iter()
-            .enumerate()
-        {
-            let label = match seconds {
-                0 => "Never".to_owned(),
-                60 => "After 1 minute".to_owned(),
-                _ => format!("After {seconds} seconds"),
-            };
-            let checked = config.privacy.clipboard_clear_seconds == *seconds;
-            let _ = AppendMenuW(clearing, item(checked), 40 + index, &HSTRING::from(label));
-        }
         for (index, (name, label, _)) in crate::customization::PERMISSIONS.iter().enumerate() {
             let refused = config
                 .privacy
@@ -1186,29 +1037,64 @@ mod native {
                 &HSTRING::from(*label),
             );
         }
-        for (index, (value, label)) in crate::customization::ASK_BEFORE_DOWNLOAD.iter().enumerate()
-        {
-            let checked = config.privacy.ask_before_download == *value;
-            let _ = AppendMenuW(downloads, item(checked), 70 + index, &HSTRING::from(*label));
+        let switches: [(bool, usize, PCWSTR); 9] = [
+            (
+                config.privacy.aggressive_ad_tracker_blocking,
+                31,
+                w!("Block ads, trackers && third-party cookies"),
+            ),
+            (
+                config.performance.software_rendering,
+                32,
+                w!("Software rendering (less RAM, more CPU)"),
+            ),
+            (
+                config.privacy.encrypted_dns,
+                33,
+                w!("Encrypted DNS (Quad9)"),
+            ),
+            (
+                config.privacy.forget_closed_sites,
+                34,
+                w!("Forget sites that are not open in a tab"),
+            ),
+            (config.webpage.javascript, 35, w!("JavaScript")),
+            (
+                config.privacy.strict_https,
+                36,
+                w!("Strict HTTPS (refuse sites without it)"),
+            ),
+            (
+                config.privacy.webrtc_main_route_only,
+                37,
+                w!("WebRTC through the main route only (VPN)"),
+            ),
+            (
+                config.privacy.no_cross_site_referrer,
+                38,
+                w!("No referrer to other sites"),
+            ),
+            (
+                config.privacy.hide_from_capture,
+                39,
+                w!("Hide from screenshots and screen sharing"),
+            ),
+        ];
+        let _ = AppendMenuW(menu, MF_POPUP, live_tabs.0 as usize, w!("Tabs kept in RAM"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        for (index, (checked, id, label)) in switches.into_iter().enumerate() {
+            // A separator between the performance pair and the privacy switches.
+            if index == 2 {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+            let _ = AppendMenuW(menu, item(checked), id, label);
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
             MF_POPUP,
-            clearing.0 as usize,
-            w!("Clear copied addresses"),
-        );
-        let _ = AppendMenuW(
-            menu,
-            MF_POPUP,
             permissions.0 as usize,
             w!("Refuse without asking"),
-        );
-        let _ = AppendMenuW(
-            menu,
-            MF_POPUP,
-            downloads.0 as usize,
-            w!("Ask before downloading"),
         );
 
         let mut point = POINT {
@@ -1229,9 +1115,7 @@ mod native {
         let _ = DestroyMenu(menu);
 
         match command {
-            1..=3 => config.appearance.theme = THEMES[command - 1].0.into(),
             11..=22 => config.performance.max_live_tabs = command - 10,
-            30 => config.webpage.reduce_motion = !config.webpage.reduce_motion,
             31 => {
                 config.privacy.aggressive_ad_tracker_blocking =
                     !config.privacy.aggressive_ad_tracker_blocking
@@ -1244,10 +1128,6 @@ mod native {
             37 => config.privacy.webrtc_main_route_only = !config.privacy.webrtc_main_route_only,
             38 => config.privacy.no_cross_site_referrer = !config.privacy.no_cross_site_referrer,
             39 => config.privacy.hide_from_capture = !config.privacy.hide_from_capture,
-            40..=49 => match crate::customization::CLIPBOARD_CLEAR_SECONDS.get(command - 40) {
-                Some(seconds) => config.privacy.clipboard_clear_seconds = *seconds,
-                None => return,
-            },
             50..=69 => {
                 let Some((name, _, _)) = crate::customization::PERMISSIONS.get(command - 50) else {
                     return;
@@ -1259,10 +1139,6 @@ mod native {
                     refused.push((*name).to_owned());
                 }
             }
-            70..=79 => match crate::customization::ASK_BEFORE_DOWNLOAD.get(command - 70) {
-                Some((value, _)) => config.privacy.ask_before_download = (*value).into(),
-                None => return,
-            },
             _ => return,
         }
         browser::run(Action::Preferences(Box::new(config)));
@@ -1642,7 +1518,7 @@ mod native {
 
     /// The settings icon: three vertical dots, on a plate while hovered.
     unsafe fn settings_icon(ui: &mut Ui, dc: HDC, rect: RECT, hovered: bool) {
-        let palette = ui.palette;
+        let palette = DARK;
         let dpi = ui.dpi;
         let s = |value: f64| px(dpi, value);
         let ink = if hovered { palette.ink } else { palette.muted };
@@ -1659,7 +1535,7 @@ mod native {
     }
 
     unsafe fn draw(ui: &mut Ui, dc: HDC, width: i32, height: i32) {
-        let palette = ui.palette;
+        let palette = DARK;
         let dpi = ui.dpi;
         let s = |value: f64| px(dpi, value);
         let layout = layout(width, dpi);
@@ -1771,7 +1647,7 @@ mod native {
     }
 
     unsafe fn draw_tabs(ui: &mut Ui, dc: HDC, layout: &Layout) {
-        let palette = ui.palette;
+        let palette = DARK;
         let dpi = ui.dpi;
         let s = |value: f64| px(dpi, value);
         SelectObject(dc, ui.tab_font.into());
