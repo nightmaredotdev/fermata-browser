@@ -1,6 +1,6 @@
 [package]
 name = "still-browser"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 description = "A private-by-default, low-RAM browser for Windows"
 authors = ["Still contributors"]
 edition = "2021"
