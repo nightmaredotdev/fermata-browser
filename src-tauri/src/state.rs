@@ -3,7 +3,7 @@
 //! deliver messages that read the state again.
 
 use crate::customization::{self, CustomizationConfig};
-use std::{cell::RefCell, fs::File, path::PathBuf, rc::Rc, time::Instant};
+use std::{cell::RefCell, fs::File, path::PathBuf, time::Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2Controller};
 
 /// An empty tab: it has no page and no view.
@@ -100,7 +100,6 @@ pub struct Browser {
     pub session_lock: Option<File>,
     pub config_dir: PathBuf,
     pub config: CustomizationConfig,
-    pub page_style: Rc<str>,
     pub shortcut_keys: Vec<(&'static str, (u32, u8))>,
     /// Addresses of recently closed tabs, newest last, kept only in memory.
     pub closed: Vec<String>,
@@ -123,7 +122,6 @@ impl Browser {
             session_lock: Some(session_lock),
             config_dir,
             config: CustomizationConfig::default(),
-            page_style: Rc::from(""),
             shortcut_keys: Vec::new(),
             closed: Vec::new(),
             fullscreen: None,
@@ -134,7 +132,6 @@ impl Browser {
     }
 
     pub fn set_config(&mut self, config: CustomizationConfig) {
-        self.page_style = crate::browser::webpage_style_script(&config).into();
         self.shortcut_keys = customization::shortcut_keys(&config.shortcuts);
         self.config = config;
     }

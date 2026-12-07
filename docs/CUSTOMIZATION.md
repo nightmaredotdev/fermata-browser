@@ -5,13 +5,17 @@ Keyboard shortcuts are documented in [SHORTCUTS.md](SHORTCUTS.md).
 
 ## Available controls
 
-- System, Light, or Dark theme. System follows the operating system's preference.
-  Sites are told the chosen theme (`prefers-color-scheme`), so those with their own
-  dark or light design use it; others look as their authors made them.
-- One fixed base palette. The theme selects its light or dark variant; top bars, page, panels, address bar, and tabs stay consistent.
+The menu keeps only settings that can break a site or a feature, so they can be
+flipped when needed. Everything else is fixed.
+
+- The theme is fixed dark: one monochrome palette for top bars, panels, address bar,
+  and tabs. Sites are told Still is dark (`prefers-color-scheme`), so those with
+  their own dark design use it; others look as their authors made them. To test a
+  site's light design, open the developer tools (`F12`), then More tools →
+  Rendering → "Emulate CSS media feature prefers-color-scheme".
 - Font, density, animation, corner radius, and interface scale are fixed.
+- Webpage motion is always reduced.
 - One live-tab limit. Sleep timing, memory-pressure unloading, background pausing, and no page preloading are fixed.
-- Optional reduced webpage motion.
 - One optional switch for ad/tracker blocking and third-party-cookie stripping.
 - Optional software rendering: pages are drawn by the CPU instead of the GPU, which
   uses less memory but more CPU while scrolling or playing video. Off by default.

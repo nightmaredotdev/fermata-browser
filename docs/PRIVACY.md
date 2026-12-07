@@ -116,15 +116,14 @@ abandoned profiles are removed before a later session starts.
 - Browser extensions, separate popup windows, page developer tools, host objects,
   and page web messaging disabled. Downloads go to the Downloads folder and no
   download history is kept.
-- Downloads ask first ("Save notes.pdf from site.com?"), so a site cannot save a file
-  without a yes. A setting: every file (default), programs and scripts only, or
-  never. For programs, scripts, installers, shortcuts and disk images the question
-  warns that the file can change the PC, and "No" is the default answer.
+- Every download asks first ("Save notes.pdf from site.com?"), so a site cannot save
+  a file without a yes. For programs, scripts, installers, shortcuts and disk images
+  the question warns that the file can change the PC, and "No" is the default answer.
 - With blocking on, YouTube video ads are removed from the player's data (YouTube
   serves them from its own servers, so the request blocker cannot stop them); any
   that still play are muted and skipped. Applies to tabs opened after the setting
   changes.
-- With blocking on and Windows in dark mode, the first YouTube page of a session
+- With blocking on, the first YouTube page of a session
   gets YouTube's own dark-theme cookie (`PREF=f6=40000000`, no identifier) before it
   is drawn, so it opens dark instead of flashing white. It is deleted with every other
   cookie when Still closes.
@@ -144,11 +143,14 @@ abandoned profiles are removed before a later session starts.
   are mostly used to fingerprint); camera, microphone, files and several downloads
   at once are asked for. With clipboard reading refused a page's own "Paste" button
   does nothing; `Ctrl+V` still works.
-- Addresses copied from the address bar are kept out of Windows' clipboard history
-  (`Win+V`), cloud clipboard sync and clipboard managers, as KeePassXC does with
-  passwords, and are cleared from the clipboard after 30 seconds (a setting: never,
-  10 or 30 seconds, 1 minute) and when Still closes, unless something else was
-  copied since. Text copied inside pages is handled by WebView2 and is not covered.
+- Copies are cleared from the clipboard after 10 seconds, as KeePassXC does with
+  passwords, and when Still closes, unless something else was copied since. That
+  covers addresses copied from the address bar and text copied in pages (`Ctrl+C`,
+  right-click Copy and sites' own "Copy" buttons).
+- Address-bar copies are also kept out of Windows' clipboard history (`Win+V`), cloud
+  clipboard sync and clipboard managers. Page copies cannot be: the engine puts them
+  on the clipboard itself, and Windows records them before Still could mark them.
+  With Windows' clipboard history off (its default), nothing records them.
 - "Hide from screenshots and screen sharing" (a setting, off by default) leaves
   Still's window, page included, out of screenshots, recordings and screen sharing,
   so sharing the whole screen does not show it. Still's own screenshots then miss it

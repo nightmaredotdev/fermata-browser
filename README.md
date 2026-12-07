@@ -16,7 +16,7 @@ Still is currently unsigned beta software. Windows may show **Unknown publisher*
 
 Click the settings icon or press `Ctrl+,` to open the settings menu. No coding is required.
 
-You can choose a System, Light, or Dark theme for the fixed base palette.
+The theme is fixed dark; the menu keeps only settings that can break a site or a feature.
 
 Changes apply and save immediately. To restore the low-RAM defaults, close Still and delete `%APPDATA%\org.stillbrowser.app\preferences.json`.
 
