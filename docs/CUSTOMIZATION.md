@@ -6,6 +6,8 @@ Keyboard shortcuts are documented in [SHORTCUTS.md](SHORTCUTS.md).
 ## Available controls
 
 - System, Light, or Dark theme. System follows the operating system's preference.
+  Sites are told the chosen theme (`prefers-color-scheme`), so those with their own
+  dark or light design use it; others look as their authors made them.
 - One fixed base palette. The theme selects its light or dark variant; top bars, page, panels, address bar, and tabs stay consistent.
 - Font, density, animation, corner radius, and interface scale are fixed.
 - One live-tab limit. Sleep timing, memory-pressure unloading, background pausing, and no page preloading are fixed.
