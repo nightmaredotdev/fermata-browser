@@ -129,7 +129,9 @@ fn types_character(key: u32, shift: bool) -> bool {
     }
     let mut text = [0u16; 4];
     // Flag 4 leaves the keyboard state (such as a pending dead key) untouched.
-    unsafe { ToUnicodeEx(key, 0, &keys, &mut text, 4, Some(GetKeyboardLayout(0))) != 0 }
+    let count = unsafe { ToUnicodeEx(key, 0, &keys, &mut text, 4, Some(GetKeyboardLayout(0))) };
+    // A dead key (-1) starts a character; control codes (Backspace, Enter) type none.
+    count < 0 || (count > 0 && text[0] >= 0x20 && text[0] != 0x7F)
 }
 
 /// Matches a key press in a page or the address box against the configured shortcuts.

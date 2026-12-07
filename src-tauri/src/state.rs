@@ -3,6 +3,7 @@
 //! deliver messages that read the state again.
 
 use crate::customization::{self, CustomizationConfig};
+use crate::split::Pane;
 use std::{cell::RefCell, fs::File, path::PathBuf, time::Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2Controller};
 
@@ -83,6 +84,7 @@ impl Tab {
             loading: self.loading,
             zoom_percent: (self.zoom * 100.0).round() as u32,
             paired: false,
+            grouped: false,
         }
     }
 }
@@ -97,37 +99,10 @@ pub struct TabDto {
     pub sleeping: bool,
     pub loading: bool,
     pub zoom_percent: u32,
-    /// Shown beside the active tab in a split.
+    /// On screen beside the active tab in a split.
     pub paired: bool,
-}
-
-/// Two tabs sharing the page area. The split shows while either of them is active;
-/// it counts as one tab towards the live-tab limit.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Split {
-    /// The left or top tab.
-    pub first: u64,
-    /// The right or bottom tab.
-    pub second: u64,
-    pub side_by_side: bool,
-    /// The first tab's share of the space, between 0 and 1.
-    pub ratio: f64,
-}
-
-impl Split {
-    pub fn has(&self, id: u64) -> bool {
-        self.first == id || self.second == id
-    }
-
-    pub fn partner(&self, id: u64) -> Option<u64> {
-        if self.first == id {
-            Some(self.second)
-        } else if self.second == id {
-            Some(self.first)
-        } else {
-            None
-        }
-    }
+    /// Part of the split, on screen or not.
+    pub grouped: bool,
 }
 
 pub struct Browser {
@@ -142,7 +117,9 @@ pub struct Browser {
     pub closed: Vec<String>,
     /// The tab showing a fullscreen element.
     pub fullscreen: Option<u64>,
-    pub split: Option<Split>,
+    /// Tabs sharing the page area; shown while one of them is active, and counted as
+    /// one tab towards the live-tab limit. Always at least two tabs when set.
+    pub split: Option<Pane>,
     pub closing: bool,
 }
 
@@ -184,9 +161,9 @@ impl Browser {
     }
 
     /// The split, while one of its tabs is active.
-    pub fn shown_split(&self) -> Option<Split> {
+    pub fn shown_split(&self) -> Option<&Pane> {
         let active = self.active()?.id;
-        self.split.filter(|split| split.has(active))
+        self.split.as_ref().filter(|split| split.has(active))
     }
 
     /// What the toolbar shows of every tab.
@@ -197,6 +174,7 @@ impl Browser {
             .map(|tab| {
                 let mut dto = tab.dto();
                 dto.paired = !tab.active && split.is_some_and(|split| split.has(tab.id));
+                dto.grouped = self.split.as_ref().is_some_and(|split| split.has(tab.id));
                 dto
             })
             .collect()

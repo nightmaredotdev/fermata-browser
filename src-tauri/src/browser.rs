@@ -5,7 +5,8 @@
 use crate::{
     customization::{self, CustomizationConfig},
     engine, memory, privacy,
-    state::{self, Browser, Split, Tab, View, ViewState, HOME_URL},
+    split::{self, Pane},
+    state::{self, Browser, Tab, View, ViewState, HOME_URL},
     toolbar, window,
 };
 use std::{
@@ -60,8 +61,8 @@ pub enum Action {
     WarmUp,
     /// Typing ended without opening anything; the hidden view is dropped again.
     CoolDown,
-    /// Shows the active tab beside the tab on one side (`after`: right or below). On a
-    /// split, the same direction ends it and the other turns it.
+    /// Cuts the active tab's side in two, with the nearest tab not on screen on one side
+    /// of it in the strip (`after`: right; shown right of or below it).
     Split {
         side_by_side: bool,
         after: bool,
@@ -72,9 +73,29 @@ pub enum Action {
         dragged: u64,
         side_by_side: bool,
         after: bool,
+        /// Along the whole edge of the page area, beside every page of the split.
+        span: bool,
     },
-    /// Ends the split, keeping this tab (if given) as the active one.
-    Unsplit(Option<u64>),
+    /// Takes a tab (the active one if `None`) out of the split; the tab beside it takes
+    /// its space.
+    LeaveSplit(Option<u64>),
+    /// Takes a tab (the active one if `None`) out of the split and shows it alone.
+    PopOut(Option<u64>),
+    /// A tab dropped in the middle of a page of the split: it takes that page's place,
+    /// trading places if it was on screen too.
+    SwapWith {
+        target: u64,
+        dragged: u64,
+    },
+    /// Swaps the active tab with what shares its line.
+    SwapSplit,
+    /// Turns the split the active tab sits in: side by side or one above the other.
+    TurnSplit,
+    /// A line dragged to an edge: the side it squeezed closes.
+    CloseSide {
+        path: Vec<bool>,
+        keep_first: bool,
+    },
 }
 
 /// A popup waiting for its view; WebView2 loads the popup's page into it.
@@ -146,6 +167,10 @@ pub fn shortcut(name: &str) {
             side_by_side: false,
             after: false,
         },
+        "leaveSplit" => Action::LeaveSplit(None),
+        "popOutSplit" => Action::PopOut(None),
+        "swapSplit" => Action::SwapSplit,
+        "turnSplit" => Action::TurnSplit,
         _ => return,
     };
     run(action);
@@ -216,96 +241,284 @@ fn perform_inner(action: Action) -> Result<(), String> {
             dragged,
             side_by_side,
             after,
-        } => {
-            if target != dragged {
-                pair(target, dragged, side_by_side, after, dragged)?;
-            }
-        }
-        Action::Unsplit(keep) => {
-            // The kept tab becomes active first, so the other is the one that may sleep.
-            if let Some(id) = keep {
-                activate(id)?;
-            }
-            set_split(None);
-        }
+            span: false,
+        } => place(target, dragged, side_by_side, after, dragged)?,
+        Action::SplitWith {
+            dragged,
+            side_by_side,
+            after,
+            span: true,
+            ..
+        } => span(dragged, side_by_side, after, dragged)?,
+        Action::LeaveSplit(id) => leave_split(id)?,
+        Action::PopOut(id) => pop_out(id)?,
+        Action::SwapWith { target, dragged } => swap_with(target, dragged)?,
+        Action::SwapSplit => change_split(Pane::swap_beside),
+        Action::TurnSplit => change_split(Pane::turn_beside),
+        Action::CloseSide { path, keep_first } => close_side(&path, keep_first)?,
     }
     Ok(())
 }
 
-fn split_active(side_by_side: bool, after: bool) -> Result<(), String> {
-    let active = active_id().ok_or("Open a tab first.")?;
-    if let Some(split) = state::with(|browser| browser.shown_split()).flatten() {
-        set_split((split.side_by_side != side_by_side).then_some(Split {
-            side_by_side,
-            ..split
-        }));
-        return Ok(());
-    }
-    let neighbour = state::with(|browser| {
-        let index = browser.tabs.iter().position(|tab| tab.id == active)?;
-        let other = if after {
-            index + 1
-        } else {
-            index.checked_sub(1)?
-        };
-        browser.tabs.get(other).map(|tab| tab.id)
-    })
-    .flatten();
-    // With no tab on that side, nothing happens.
-    match neighbour {
-        Some(other) => pair(active, other, side_by_side, after, active),
-        None => Ok(()),
-    }
+thread_local! {
+    /// The last page a split shortcut added: when, which way, and which tab. Pressing the
+    /// same shortcut again quickly stretches that page along the whole edge.
+    static LAST_SPLIT: std::cell::Cell<Option<(std::time::Instant, bool, bool, u64)>> =
+        const { std::cell::Cell::new(None) };
 }
 
-/// Shows `keep` and `other` together, `other` right of or below it when `other_after`,
-/// and activates `focus`. Any earlier split ends.
-fn pair(
-    keep: u64,
-    other: u64,
-    side_by_side: bool,
-    other_after: bool,
-    focus: u64,
-) -> Result<(), String> {
-    leave_fullscreen();
-    let (first, second) = if other_after {
-        (keep, other)
-    } else {
-        (other, keep)
+/// Splits the active tab's side with the nearest tab in that direction of the strip that
+/// is not on screen yet. Nothing happens without one, with four pages on screen, or
+/// when the side is too small to cut.
+/// Pressed again quickly, it stretches the page it added along the whole edge.
+fn split_active(side_by_side: bool, after: bool) -> Result<(), String> {
+    let Some(active) = active_id() else {
+        return Ok(());
     };
-    state::with(|browser| {
-        browser.split = Some(Split {
-            first,
-            second,
+    let last = LAST_SPLIT.take();
+    if let Some((time, way, side, added)) = last {
+        let in_split = state::with(|browser| browser.shown_split().is_some_and(|l| l.has(added)))
+            .unwrap_or(false);
+        if time.elapsed().as_millis() < 700 && way == side_by_side && side == after && in_split {
+            return span(added, side_by_side, after, active);
+        }
+    }
+    let partner = state::with(|browser| {
+        let on_screen = shown_ids(browser);
+        let index = browser.tabs.iter().position(|tab| tab.id == active)?;
+        let free = |tab: &&Tab| !on_screen.contains(&tab.id);
+        let found = if after {
+            browser.tabs[index + 1..].iter().find(free)
+        } else {
+            browser.tabs[..index].iter().rev().find(free)
+        };
+        found.map(|tab| tab.id)
+    })
+    .flatten();
+    let Some(partner) = partner else {
+        return Ok(());
+    };
+    place(active, partner, side_by_side, after, active)?;
+    let placed = state::with(|browser| browser.shown_split().is_some_and(|l| l.has(partner)))
+        .unwrap_or(false);
+    if placed {
+        LAST_SPLIT.set(Some((
+            std::time::Instant::now(),
             side_by_side,
-            ratio: 0.5,
-        });
-    });
+            after,
+            partner,
+        )));
+    }
+    Ok(())
+}
+
+/// Puts `new` along a whole edge of the page area, beside every page of the shown split
+/// (`after`: right or bottom), and activates `focus`.
+fn span(new: u64, side_by_side: bool, after: bool, focus: u64) -> Result<(), String> {
+    if !split::can_span(side_by_side) {
+        return Ok(());
+    }
+    let placed = state::with(|browser| {
+        let mut layout = browser.shown_split()?.clone();
+        if layout.has(new) {
+            layout = layout.without(new)?;
+        }
+        if layout.tabs().len() >= split::MAX_PAGES {
+            return None;
+        }
+        browser.split = Some(layout.wrap(new, side_by_side, after));
+        gather(browser);
+        Some(())
+    })
+    .flatten();
+    if placed.is_none() {
+        return Ok(());
+    }
+    leave_fullscreen();
     resize_views();
+    window::repaint();
     activate(focus)
 }
 
-/// Changes or ends the split and lays the views out again.
-fn set_split(split: Option<Split>) {
-    state::with(|browser| browser.split = split);
-    resize_views();
-    if split.is_none() {
-        // The tab that left the screen may be over the live-tab limit now.
-        sleep_pass();
+/// Cuts `target`'s side in two, `new` right of or below it when `after`, and activates
+/// `focus`. A tab already on screen moves. A target off screen starts a new split,
+/// replacing the old one. Nothing happens with four pages on screen or no room to cut.
+fn place(target: u64, new: u64, side_by_side: bool, after: bool, focus: u64) -> Result<(), String> {
+    if target == new {
+        return Ok(());
     }
-    sync_views();
+    let placed = state::with(|browser| {
+        let mut layout = browser
+            .shown_split()
+            .filter(|layout| layout.has(target))
+            .cloned()
+            .unwrap_or(Pane::Tab(target));
+        if layout.has(new) {
+            layout = layout.without(new)?;
+        }
+        if layout.tabs().len() >= split::MAX_PAGES
+            || !split::has_room(&layout, target, side_by_side)
+        {
+            return None;
+        }
+        layout.split(target, new, side_by_side, after);
+        browser.split = Some(layout);
+        gather(browser);
+        Some(())
+    })
+    .flatten();
+    if placed.is_none() {
+        return Ok(());
+    }
+    leave_fullscreen();
+    resize_views();
     window::repaint();
+    activate(focus)
 }
 
-/// The tabs on screen: the active one and, in a split, its partner.
-fn shown_ids(browser: &Browser) -> Vec<u64> {
-    let Some(active) = browser.active() else {
-        return Vec::new();
+/// Swaps or turns the split the active tab sits in (see `Pane::swap_beside` and
+/// `Pane::turn_beside`).
+fn change_split(change: fn(&mut Pane, u64) -> bool) {
+    let changed = state::with(|browser| {
+        let active = browser.active()?.id;
+        browser.shown_split()?;
+        let changed = change(browser.split.as_mut()?, active);
+        gather(browser);
+        changed.then_some(())
+    })
+    .flatten();
+    if changed.is_some() {
+        resize_views();
+        window::repaint();
+        toolbar::refresh();
+    }
+}
+
+/// Puts the split's tabs next to each other in the strip, in their order on screen,
+/// where the first of them was.
+fn gather(browser: &mut Browser) {
+    let Some(order) = browser.split.as_ref().map(Pane::tabs) else {
+        return;
     };
-    let partner = browser
-        .shown_split()
-        .and_then(|split| split.partner(active.id));
-    std::iter::once(active.id).chain(partner).collect()
+    let Some(at) = browser.tabs.iter().position(|tab| order.contains(&tab.id)) else {
+        return;
+    };
+    let (mut members, mut rest): (Vec<Tab>, Vec<Tab>) = browser
+        .tabs
+        .drain(..)
+        .partition(|tab| order.contains(&tab.id));
+    members.sort_by_key(|tab| order.iter().position(|id| *id == tab.id));
+    rest.splice(at..at, members);
+    browser.tabs = rest;
+}
+
+/// Takes the active tab out of the split, leaving it as a normal tab in the background.
+fn leave_split(id: Option<u64>) -> Result<(), String> {
+    let left = state::with(|browser| {
+        let active = browser.active()?.id;
+        let id = id.unwrap_or(active);
+        let layout = browser.split.clone()?;
+        let next = layout.sibling_of(id)?;
+        browser.split = layout.without(id).filter(|rest| rest.tabs().len() > 1);
+        Some((id == active).then_some(next))
+    })
+    .flatten();
+    let Some(next) = left else {
+        return Ok(());
+    };
+    resize_views();
+    window::repaint();
+    match next {
+        Some(next) => activate(next),
+        None => {
+            sleep_pass();
+            sync_views();
+            Ok(())
+        }
+    }
+}
+
+/// Takes a tab out of the split and shows it alone; the split stays for the others.
+fn pop_out(id: Option<u64>) -> Result<(), String> {
+    let Some(id) = id.or_else(active_id) else {
+        return Ok(());
+    };
+    let removed = state::with(|browser| {
+        let layout = browser.split.clone().filter(|layout| layout.has(id))?;
+        browser.split = layout.without(id).filter(|rest| rest.tabs().len() > 1);
+        Some(())
+    })
+    .flatten();
+    if removed.is_none() {
+        return Ok(());
+    }
+    resize_views();
+    window::repaint();
+    activate(id)
+}
+
+/// A tab dropped in the middle of a page of the split takes that page's place; the
+/// page's tab trades places with it, or leaves the split if the dropped tab was not on
+/// screen.
+fn swap_with(target: u64, dragged: u64) -> Result<(), String> {
+    let swapped = state::with(|browser| {
+        if !browser.shown_split()?.has(target) {
+            return None;
+        }
+        browser.split.as_mut()?.exchange(target, dragged);
+        Some(())
+    })
+    .flatten();
+    if swapped.is_none() {
+        return Ok(());
+    }
+    resize_views();
+    window::repaint();
+    activate(dragged)
+}
+
+/// Closes the side a dragged line squeezed, with every tab in it.
+fn close_side(path: &[bool], keep_first: bool) -> Result<(), String> {
+    let next = state::with(|browser| {
+        let active = browser.active()?.id;
+        let layout = browser.split.as_mut()?;
+        let kept = match layout.node_mut(path)? {
+            Pane::Split { first, second, .. } => {
+                if keep_first {
+                    (**first).clone()
+                } else {
+                    (**second).clone()
+                }
+            }
+            Pane::Tab(_) => return None,
+        };
+        *layout.node_mut(path)? = kept;
+        let next = (!layout.has(active)).then(|| layout.first_tab());
+        if matches!(layout, Pane::Tab(_)) {
+            browser.split = None;
+        }
+        Some(next)
+    })
+    .flatten();
+    resize_views();
+    window::repaint();
+    match next {
+        Some(Some(id)) => activate(id),
+        _ => {
+            sleep_pass();
+            sync_views();
+            Ok(())
+        }
+    }
+}
+
+/// The tabs on screen: the active one, or every tab of the split it is in.
+fn shown_ids(browser: &Browser) -> Vec<u64> {
+    match (browser.shown_split(), browser.active()) {
+        (Some(layout), _) => layout.tabs(),
+        (None, Some(active)) => vec![active.id],
+        (None, None) => Vec::new(),
+    }
 }
 
 /// Requests views for the tabs on screen that have a page but no view.
@@ -354,6 +567,8 @@ pub fn zoom_changed(id: u64, zoom: f64) {
 }
 
 fn after_change() {
+    // Tabs that left the split, or opened from one, never sit inside its group.
+    state::with(gather);
     toolbar::refresh();
     arm_sleep_timer();
     if !has_views() {
@@ -562,7 +777,7 @@ fn view_created(
     after_change();
 }
 
-/// Shows the active tab's view (and its split partner's) and hides and pauses the
+/// Shows the active tab's view (and the rest of its split) and hides and pauses the
 /// others. A fullscreen page hides its partner. Hidden views of empty background tabs
 /// (left from typing) are dropped.
 fn sync_views() {
@@ -703,10 +918,13 @@ fn close_tab(id: u64, remember: bool) {
                 other.opener = None;
             }
         }
-        // Closing either side of a split ends it; the other side takes over.
-        let partner = browser.split.and_then(|split| split.partner(tab.id));
-        if partner.is_some() {
-            browser.split = None;
+        // A closed tab leaves the split; the tab beside it takes its space.
+        let partner = browser
+            .split
+            .as_ref()
+            .and_then(|split| split.sibling_of(tab.id));
+        if let Some(layout) = browser.split.take() {
+            browser.split = layout.without(tab.id).filter(|rest| rest.tabs().len() > 1);
         }
         let next = tab.active.then(|| {
             let next_index = partner
@@ -832,8 +1050,8 @@ fn sleep_pass() -> bool {
         candidates.sort_by_key(|(_, last_active)| *last_active);
         // The active tab counts even while its view is still being made, and the two
         // tabs of a split count as one.
-        let split = browser.split;
-        let in_split = |tab: &Tab| split.is_some_and(|split| split.has(tab.id));
+        let split = browser.split.clone();
+        let in_split = |tab: &Tab| split.as_ref().is_some_and(|split| split.has(tab.id));
         let live = |tab: &&Tab| (tab.has_view() || tab.active) && !tab.is_empty();
         let live_count = browser
             .tabs
@@ -858,7 +1076,8 @@ fn sleep_pass() -> bool {
         // A split off screen sleeps as a whole, like the one tab it counts as.
         let partners = selected
             .iter()
-            .filter_map(|id| split.and_then(|split| split.partner(*id)))
+            .filter(|id| split.as_ref().is_some_and(|split| split.has(**id)))
+            .flat_map(|_| split.as_ref().map(Pane::tabs).unwrap_or_default())
             .filter(|id| candidates.iter().any(|(candidate, _)| candidate == id))
             .collect::<Vec<_>>();
         let selected = [selected, partners].concat();
@@ -938,14 +1157,14 @@ pub fn sleep_timer() {
 /// whole window in fullscreen.
 fn view_rect(id: u64) -> RECT {
     let (fullscreen, split) =
-        state::with(|browser| (browser.fullscreen == Some(id), browser.split))
+        state::with(|browser| (browser.fullscreen == Some(id), browser.split.clone()))
             .unwrap_or((false, None));
     if fullscreen {
         return window::client_rect();
     }
     split
-        .and_then(|split| crate::split::pane_of(id, &split))
-        .unwrap_or_else(crate::split::page_area)
+        .and_then(|split| split::pane_of(id, &split))
+        .unwrap_or_else(split::page_area)
 }
 
 /// Keeps live views sized to the window; called when the window resizes.

@@ -181,6 +181,10 @@ mod native {
         last_click: Option<(i32, i32, i32)>,
         /// A pressed tab: its id, where the press started, and whether it is being dragged.
         drag: Option<(u64, POINT, bool)>,
+        /// Where the split's tabs are drawn together, as last painted.
+        group: Option<RECT>,
+        /// The last press on a tab: when, and which tab, to notice a double-click.
+        last_tab_click: Option<(i32, u64)>,
         /// Smooth shapes, drawn once at 4x and scaled down (see `cached`).
         shapes: Vec<(Shape, HBITMAP)>,
     }
@@ -367,9 +371,15 @@ mod native {
         color(DARK.stroke())
     }
 
-    /// The drop preview's colour (drawn see-through).
-    pub fn ink_color() -> COLORREF {
-        color(DARK.ink)
+    /// The frame around the focused page of a split.
+    pub fn focus_color() -> COLORREF {
+        color(mix(DARK.ink, DARK.shell, 45))
+    }
+
+    /// The drop preview's colour (drawn see-through): a middle gray that shows over both
+    /// light and dark pages.
+    pub fn preview_color() -> COLORREF {
+        color(mix(DARK.ink, DARK.shell, 50))
     }
 
     /// What a new tab view shows before its page paints.
@@ -485,6 +495,8 @@ mod native {
                 toast: None,
                 last_click: None,
                 drag: None,
+                group: None,
+                last_tab_click: None,
                 shapes: Vec::new(),
             };
             UI.with(|cell| *cell.borrow_mut() = Some(ui));
@@ -676,6 +688,23 @@ mod native {
                 left_up(hwnd, x, y);
                 return LRESULT(0);
             }
+            WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
+                // The move cursor over a split tab, which can be dragged onto the pages.
+                let mut point = POINT::default();
+                if GetCursorPos(&mut point).is_ok() && ScreenToClient(hwnd, &mut point).as_bool() {
+                    let grouped = with(|ui| match hit_at(ui, point.x, point.y) {
+                        Hit::Tab(index) => ui.tabs.get(index).is_some_and(|tab| tab.grouped),
+                        _ => false,
+                    })
+                    .unwrap_or(false);
+                    if grouped {
+                        if let Ok(cursor) = LoadCursorW(None, IDC_SIZEALL) {
+                            SetCursor(Some(cursor));
+                            return LRESULT(1);
+                        }
+                    }
+                }
+            }
             WM_CAPTURECHANGED => {
                 // The drag was cut short, for example by a menu or Alt+Tab.
                 if with(|ui| ui.drag.take()).flatten().is_some() {
@@ -821,6 +850,22 @@ mod native {
             Hit::Tab(index) => {
                 let mut point = POINT::default();
                 let id = with(|ui| ui.tabs.get(index).map(|tab| tab.id)).flatten();
+                // Double-clicking a split tab pops it out of the split and shows it alone.
+                let popped = with(|ui| {
+                    let now = GetMessageTime();
+                    let tab = ui.tabs.get(index)?;
+                    let double = ui.last_tab_click.is_some_and(|(time, last)| {
+                        last == tab.id && now.wrapping_sub(time) as u32 <= GetDoubleClickTime()
+                    });
+                    ui.last_tab_click = (!double).then_some((now, tab.id));
+                    (double && tab.grouped).then_some(tab.id)
+                })
+                .flatten();
+                if let Some(id) = popped {
+                    with(|ui| ui.pressed = Hit::None);
+                    browser::run(Action::PopOut(Some(id)));
+                    return;
+                }
                 if let (Some(id), Ok(()), Some(toolbar)) =
                     (id, GetCursorPos(&mut point), hwnd_of(&TOOLBAR))
                 {
@@ -845,8 +890,18 @@ mod native {
             let _ = ReleaseCapture();
         }
         if let Some((id, _, true)) = drag {
+            // A split tab dropped on the strip outside its group leaves the split.
+            let leaves = with(|ui| {
+                let grouped = ui.tabs.iter().any(|tab| tab.id == id && tab.grouped);
+                let on_strip = y >= 0 && y < px(ui.dpi, HEIGHT);
+                let in_group = ui.group.is_some_and(|group| inside(&group, x, y));
+                grouped && on_strip && !in_group
+            })
+            .unwrap_or(false);
             let mut point = POINT::default();
-            if GetCursorPos(&mut point).is_ok() {
+            if leaves {
+                browser::run(Action::LeaveSplit(Some(id)));
+            } else if GetCursorPos(&mut point).is_ok() {
                 crate::split::drop_tab(id, point);
             }
             return;
@@ -1802,28 +1857,53 @@ mod native {
         ui.tab_rects.clear();
         let mut x = layout.tabs.left - ui.scroll;
         let tabs = ui.tabs.clone();
-        for (tab, width) in tabs.iter().zip(widths) {
-            let rect = RECT {
-                left: x + s(3.0),
-                top: s(11.0),
-                right: x + s(3.0) + width,
-                bottom: s(45.0),
+        let rects = widths
+            .iter()
+            .map(|width| {
+                let rect = RECT {
+                    left: x + s(3.0),
+                    top: s(11.0),
+                    right: x + s(3.0) + width,
+                    bottom: s(45.0),
+                };
+                x += width + gap;
+                rect
+            })
+            .collect::<Vec<_>>();
+
+        // The tabs of a split sit together on one plate while on screen, and inside a
+        // faint outline while another tab is shown.
+        let shared = mix(palette.active_tab, palette.shell, 60);
+        let grouped = tabs.iter().enumerate().filter(|(_, tab)| tab.grouped);
+        let indexes = grouped.map(|(index, _)| index).collect::<Vec<_>>();
+        let on_screen = tabs
+            .iter()
+            .any(|tab| tab.grouped && (tab.active || tab.paired));
+        ui.group = None;
+        if let (Some(&first), Some(&last)) = (indexes.first(), indexes.last()) {
+            let group = RECT {
+                left: rects[first].left - s(3.0),
+                top: s(8.0),
+                right: rects[last].right + s(3.0),
+                bottom: s(48.0),
             };
-            x += width + gap;
-            // The tab shown beside the active one in a split gets a fainter plate.
-            let plate = if tab.active {
-                Some(palette.active_tab)
-            } else if tab.paired {
-                Some(mix(palette.active_tab, palette.shell, 50))
+            let outline = (palette.stroke(), s(1.0).max(1));
+            ui.group = Some(group);
+            let fill = if on_screen { shared } else { palette.shell };
+            rounded(ui, dc, group, s(12.0), fill, Some(outline), palette.shell);
+        }
+
+        for (tab, rect) in tabs.iter().zip(rects) {
+            let group_color = if tab.grouped && on_screen {
+                shared
             } else {
-                None
+                palette.shell
             };
-            let background = match plate {
-                Some(plate) => {
-                    rounded(ui, dc, rect, s(9.0), plate, None, palette.shell);
-                    plate
-                }
-                None => palette.shell,
+            let background = if tab.active {
+                rounded(ui, dc, rect, s(9.0), palette.active_tab, None, group_color);
+                palette.active_tab
+            } else {
+                group_color
             };
             let dot = if tab.active {
                 palette.ink
