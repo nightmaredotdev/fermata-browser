@@ -22,7 +22,7 @@ times the CPU while scrolling or playing video.
 
 ## Defaults
 
-- One live content tab (`maxLiveTabs: 1`).
+- One live content tab (`maxLiveTabs: 1`); a split's two tabs count as one.
 - Unload inactive tabs after 60 seconds.
 - Unload an inactive tab when Windows reports at least 85% memory load or 1 GB or
   less available memory.

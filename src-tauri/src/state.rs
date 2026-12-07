@@ -37,6 +37,8 @@ pub struct Tab {
     pub view: ViewState,
     /// Whether the live view is currently visible; background views are paused.
     pub shown: bool,
+    /// The page zoom, 1.0 for 100%; reapplied when a sleeping tab wakes.
+    pub zoom: f64,
 }
 
 impl Tab {
@@ -52,6 +54,7 @@ impl Tab {
             downloads: 0,
             view: ViewState::None,
             shown: false,
+            zoom: 1.0,
         }
     }
 
@@ -78,6 +81,8 @@ impl Tab {
             active: self.active,
             sleeping: !self.has_view() && !self.is_empty(),
             loading: self.loading,
+            zoom_percent: (self.zoom * 100.0).round() as u32,
+            paired: false,
         }
     }
 }
@@ -91,6 +96,38 @@ pub struct TabDto {
     pub active: bool,
     pub sleeping: bool,
     pub loading: bool,
+    pub zoom_percent: u32,
+    /// Shown beside the active tab in a split.
+    pub paired: bool,
+}
+
+/// Two tabs sharing the page area. The split shows while either of them is active;
+/// it counts as one tab towards the live-tab limit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Split {
+    /// The left or top tab.
+    pub first: u64,
+    /// The right or bottom tab.
+    pub second: u64,
+    pub side_by_side: bool,
+    /// The first tab's share of the space, between 0 and 1.
+    pub ratio: f64,
+}
+
+impl Split {
+    pub fn has(&self, id: u64) -> bool {
+        self.first == id || self.second == id
+    }
+
+    pub fn partner(&self, id: u64) -> Option<u64> {
+        if self.first == id {
+            Some(self.second)
+        } else if self.second == id {
+            Some(self.first)
+        } else {
+            None
+        }
+    }
 }
 
 pub struct Browser {
@@ -105,6 +142,7 @@ pub struct Browser {
     pub closed: Vec<String>,
     /// The tab showing a fullscreen element.
     pub fullscreen: Option<u64>,
+    pub split: Option<Split>,
     pub closing: bool,
 }
 
@@ -125,6 +163,7 @@ impl Browser {
             shortcut_keys: Vec::new(),
             closed: Vec::new(),
             fullscreen: None,
+            split: None,
             closing: false,
         };
         browser.set_config(config);
@@ -142,6 +181,25 @@ impl Browser {
 
     pub fn active(&self) -> Option<&Tab> {
         self.tabs.iter().find(|tab| tab.active)
+    }
+
+    /// The split, while one of its tabs is active.
+    pub fn shown_split(&self) -> Option<Split> {
+        let active = self.active()?.id;
+        self.split.filter(|split| split.has(active))
+    }
+
+    /// What the toolbar shows of every tab.
+    pub fn tab_dtos(&self) -> Vec<TabDto> {
+        let split = self.shown_split();
+        self.tabs
+            .iter()
+            .map(|tab| {
+                let mut dto = tab.dto();
+                dto.paired = !tab.active && split.is_some_and(|split| split.has(tab.id));
+                dto
+            })
+            .collect()
     }
 
     pub fn blocking(&self) -> bool {

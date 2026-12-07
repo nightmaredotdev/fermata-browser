@@ -9,8 +9,9 @@ const TOOLBAR: &str = include_str!("toolbar.rs");
 const WINDOW: &str = include_str!("window.rs");
 const KEEPASS: &str = include_str!("keepass.rs");
 const PROFILE: &str = include_str!("profile.rs");
+const SPLIT: &str = include_str!("split.rs");
 
-fn all_sources() -> [(&'static str, &'static str); 8] {
+fn all_sources() -> [(&'static str, &'static str); 9] {
     [
         ("main.rs", MAIN),
         ("browser.rs", BROWSER),
@@ -20,6 +21,7 @@ fn all_sources() -> [(&'static str, &'static str); 8] {
         ("window.rs", WINDOW),
         ("keepass.rs", KEEPASS),
         ("profile.rs", PROFILE),
+        ("split.rs", SPLIT),
     ]
 }
 

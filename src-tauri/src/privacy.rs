@@ -14,10 +14,11 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
     ContentLoadingEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
-    ExecuteScriptCompletedHandler, GetCookiesCompletedHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
-    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
+    ExecuteScriptCompletedHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
+    StateChangedEventHandler, WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
+    ZoomFactorChangedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -94,18 +95,54 @@ pub fn remove_session(path: &Path, lock: Option<File>) {
     }
 }
 
-/// Matches a key press in a page or the address box against the configured shortcuts.
-/// Returns the action name, if any.
-pub fn forwarded_shortcut(key: u32) -> Option<&'static str> {
+/// The modifier keys held right now, as `customization::MOD_*` bits.
+fn held_modifiers() -> u8 {
     use crate::customization::{MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
     };
     let held = |vk: VIRTUAL_KEY| unsafe { GetKeyState(vk.0 as i32) < 0 };
-    let mods = (held(VK_CONTROL) as u8 * MOD_CTRL)
+    (held(VK_CONTROL) as u8 * MOD_CTRL)
         | (held(VK_SHIFT) as u8 * MOD_SHIFT)
         | (held(VK_MENU) as u8 * MOD_ALT)
-        | ((held(VK_LWIN) || held(VK_RWIN)) as u8 * MOD_META);
+        | ((held(VK_LWIN) || held(VK_RWIN)) as u8 * MOD_META)
+}
+
+/// Ctrl+0 on either row of keys: WebView2 zooms with Ctrl+plus/minus but has no reset.
+fn is_zoom_reset(key: u32) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_NUMPAD0;
+    (key == u32::from(b'0') || key == u32::from(VK_NUMPAD0.0))
+        && held_modifiers() == crate::customization::MOD_CTRL
+}
+
+/// Whether the current keyboard layout types a character for the key with Ctrl+Alt
+/// (that is, AltGr) held, and Shift if `shift`.
+fn types_character(key: u32, shift: bool) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, ToUnicodeEx, VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+    let mut keys = [0u8; 256];
+    keys[usize::from(VK_CONTROL.0)] = 0x80;
+    keys[usize::from(VK_MENU.0)] = 0x80;
+    if shift {
+        keys[usize::from(VK_SHIFT.0)] = 0x80;
+    }
+    let mut text = [0u16; 4];
+    // Flag 4 leaves the keyboard state (such as a pending dead key) untouched.
+    unsafe { ToUnicodeEx(key, 0, &keys, &mut text, 4, Some(GetKeyboardLayout(0))) != 0 }
+}
+
+/// Matches a key press in a page or the address box against the configured shortcuts.
+/// Returns the action name, if any.
+pub fn forwarded_shortcut(key: u32) -> Option<&'static str> {
+    use crate::customization::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
+    let mods = held_modifiers();
+    // AltGr arrives as Ctrl+Alt; on layouts such as Spanish it types characters (`\`,
+    // `}`) that a Ctrl+Alt shortcut must not swallow.
+    let ctrl_alt = MOD_CTRL | MOD_ALT;
+    if mods & ctrl_alt == ctrl_alt && types_character(key, mods & MOD_SHIFT != 0) {
+        return None;
+    }
     state::with(|browser| {
         browser
             .shortcut_keys
@@ -990,7 +1027,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         )?;
 
         controller.add_AcceleratorKeyPressed(
-            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else {
                     return Ok(());
                 };
@@ -1006,6 +1043,33 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 if let Some(action) = forwarded_shortcut(key) {
                     args.SetHandled(true)?;
                     browser::shortcut(action);
+                } else if let (true, Some(sender)) = (is_zoom_reset(key), sender) {
+                    args.SetHandled(true)?;
+                    sender.SetZoomFactor(1.0)?;
+                    // A zoom set from code does not always raise ZoomFactorChanged.
+                    browser::zoom_changed(tab, 1.0);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // Clicking into the other page of a split makes it the active tab.
+        controller.add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                browser::view_focused(tab);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // Ctrl+scroll and Ctrl+plus/minus zoom; the toolbar shows the level.
+        controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(sender) = sender {
+                    let mut zoom = 1.0;
+                    sender.ZoomFactor(&mut zoom)?;
+                    browser::zoom_changed(tab, zoom);
                 }
                 Ok(())
             })),

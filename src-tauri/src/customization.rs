@@ -67,11 +67,17 @@ pub struct Shortcuts {
     pub fill_login: String,
     /// Opens the page's developer tools.
     pub dev_tools: String,
+    /// Shows the active tab side by side with the tab to its right, or to its left.
+    pub split_right: String,
+    pub split_left: String,
+    /// Shows the active tab above the tab to its right, or below the tab to its left.
+    pub split_below: String,
+    pub split_above: String,
 }
 
 impl Shortcuts {
     /// UI action names paired with their configured key combos.
-    pub fn actions(&self) -> [(&'static str, &str); 9] {
+    pub fn actions(&self) -> [(&'static str, &str); 13] {
         [
             ("focusAddress", &self.focus_address),
             ("newTab", &self.new_tab),
@@ -82,6 +88,10 @@ impl Shortcuts {
             ("customize", &self.customize),
             ("fillLogin", &self.fill_login),
             ("devTools", &self.dev_tools),
+            ("splitRight", &self.split_right),
+            ("splitLeft", &self.split_left),
+            ("splitBelow", &self.split_below),
+            ("splitAbove", &self.split_above),
         ]
     }
 }
@@ -126,6 +136,8 @@ pub fn parse_shortcut(shortcut: &str) -> Option<(u32, u8)> {
             "escape" => 0x1B,
             "," => 0xBC,
             "." => 0xBE,
+            "/" => 0xBF,
+            "\\" => 0xDC,
             k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
                 k.as_bytes()[0].to_ascii_uppercase() as u32
             }
@@ -151,6 +163,10 @@ impl Default for Shortcuts {
             customize: "Ctrl+,".into(),
             fill_login: "Ctrl+Shift+L".into(),
             dev_tools: "F12".into(),
+            split_right: "Ctrl+Alt+\\".into(),
+            split_left: "Ctrl+Alt+Shift+\\".into(),
+            split_below: "Ctrl+Alt+/".into(),
+            split_above: "Ctrl+Alt+Shift+/".into(),
         }
     }
 }
@@ -392,6 +408,20 @@ mod tests {
         assert_eq!(parse_shortcut("Alt+F4"), Some((0x73, MOD_ALT)));
         assert_eq!(parse_shortcut("Hyper+T"), None);
         assert_eq!(parse_shortcut("Ctrl+;"), None);
+        assert_eq!(
+            parse_shortcut("Ctrl+Alt+Shift+\\"),
+            Some((0xDC, MOD_CTRL | MOD_ALT | MOD_SHIFT))
+        );
+        assert_eq!(
+            parse_shortcut("Ctrl+Alt+/"),
+            Some((0xBF, MOD_CTRL | MOD_ALT))
+        );
+    }
+
+    #[test]
+    fn every_default_shortcut_parses() {
+        let shortcuts = Shortcuts::default();
+        assert_eq!(shortcut_keys(&shortcuts).len(), shortcuts.actions().len());
     }
 
     #[test]

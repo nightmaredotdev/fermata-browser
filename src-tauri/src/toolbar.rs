@@ -52,7 +52,7 @@ mod native {
     use super::{display_url, tab_title, HEIGHT};
     use crate::{
         browser::{self, Action},
-        state::{self, Tab, TabDto},
+        state::{self, TabDto},
         window,
     };
     use std::{
@@ -68,8 +68,8 @@ mod native {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetDoubleClickTime, GetKeyState, ReleaseCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
-        TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+        GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
+        TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN,
     };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -179,6 +179,8 @@ mod native {
         tracking: bool,
         toast: Option<String>,
         last_click: Option<(i32, i32, i32)>,
+        /// A pressed tab: its id, where the press started, and whether it is being dragged.
+        drag: Option<(u64, POINT, bool)>,
         /// Smooth shapes, drawn once at 4x and scaled down (see `cached`).
         shapes: Vec<(Shape, HBITMAP)>,
     }
@@ -254,6 +256,21 @@ mod native {
             settings,
             controls,
             narrow,
+        }
+    }
+
+    /// The active tab's zoom, as shown at the end of the address box; none at 100%.
+    fn zoom_label(ui: &Ui) -> Option<String> {
+        let percent = ui.tabs.iter().find(|tab| tab.active)?.zoom_percent;
+        (percent != 100).then(|| format!("{percent}%"))
+    }
+
+    /// The room the zoom label takes at the end of the address box.
+    fn zoom_room(ui: &Ui) -> i32 {
+        if zoom_label(ui).is_some() {
+            px(ui.dpi, 40.0)
+        } else {
+            0
         }
     }
 
@@ -343,6 +360,16 @@ mod native {
     /// The window color behind the toolbar, which is all an empty tab shows.
     pub fn background() -> COLORREF {
         color(shell())
+    }
+
+    /// The line between split pages, like the toolbar's bottom edge.
+    pub fn line_color() -> COLORREF {
+        color(DARK.stroke())
+    }
+
+    /// The drop preview's colour (drawn see-through).
+    pub fn ink_color() -> COLORREF {
+        color(DARK.ink)
     }
 
     /// What a new tab view shows before its page paints.
@@ -457,6 +484,7 @@ mod native {
                 tracking: false,
                 toast: None,
                 last_click: None,
+                drag: None,
                 shapes: Vec::new(),
             };
             UI.with(|cell| *cell.borrow_mut() = Some(ui));
@@ -540,7 +568,7 @@ mod native {
             let rect = RECT {
                 left: pill.left + inset,
                 top,
-                right: (pill.right - inset).max(pill.left + inset + 1),
+                right: (pill.right - inset - zoom_room(ui)).max(pill.left + inset + 1),
                 bottom: top + ui.address_height,
             };
             (ui.edit, rect)
@@ -648,6 +676,12 @@ mod native {
                 left_up(hwnd, x, y);
                 return LRESULT(0);
             }
+            WM_CAPTURECHANGED => {
+                // The drag was cut short, for example by a menu or Alt+Tab.
+                if with(|ui| ui.drag.take()).flatten().is_some() {
+                    crate::split::show_preview(None);
+                }
+            }
             WM_MBUTTONDOWN => {
                 let tab = with(|ui| match hit_at(ui, x, y) {
                     Hit::Tab(index) => ui.tabs.get(index).map(|tab| tab.id),
@@ -701,6 +735,7 @@ mod native {
     }
 
     unsafe fn mouse_move(hwnd: HWND, x: i32, y: i32) {
+        drag_tab();
         let Some((changed, start_tracking)) = with(|ui| {
             let hit = hit_at(ui, x, y);
             let changed = hit != ui.hover;
@@ -722,6 +757,27 @@ mod native {
         }
         if changed {
             invalidate(hwnd);
+        }
+    }
+
+    /// A pressed tab that moves past the drag distance is being dragged; over the page
+    /// it shows where it would split.
+    unsafe fn drag_tab() {
+        let mut point = POINT::default();
+        if GetCursorPos(&mut point).is_err() {
+            return;
+        }
+        let dragged = with(|ui| {
+            let (id, start, dragging) = ui.drag.as_mut()?;
+            if !*dragging {
+                *dragging = (point.x - start.x).abs() > GetSystemMetrics(SM_CXDRAG)
+                    || (point.y - start.y).abs() > GetSystemMetrics(SM_CYDRAG);
+            }
+            dragging.then_some(*id)
+        })
+        .flatten();
+        if let Some(id) = dragged {
+            crate::split::show_preview(crate::split::drop_at(id, point).as_ref());
         }
     }
 
@@ -762,11 +818,39 @@ mod native {
             Hit::Address => {
                 let _ = SetFocus(Some(edit));
             }
+            Hit::Tab(index) => {
+                let mut point = POINT::default();
+                let id = with(|ui| ui.tabs.get(index).map(|tab| tab.id)).flatten();
+                if let (Some(id), Ok(()), Some(toolbar)) =
+                    (id, GetCursorPos(&mut point), hwnd_of(&TOOLBAR))
+                {
+                    with(|ui| ui.drag = Some((id, point, false)));
+                    SetCapture(toolbar);
+                }
+            }
             _ => {}
         }
     }
 
     unsafe fn left_up(hwnd: HWND, x: i32, y: i32) {
+        let drag = with(|ui| {
+            let drag = ui.drag.take();
+            if drag.is_some_and(|(_, _, dragging)| dragging) {
+                ui.pressed = Hit::None;
+            }
+            drag
+        })
+        .flatten();
+        if drag.is_some() {
+            let _ = ReleaseCapture();
+        }
+        if let Some((id, _, true)) = drag {
+            let mut point = POINT::default();
+            if GetCursorPos(&mut point).is_ok() {
+                crate::split::drop_tab(id, point);
+            }
+            return;
+        }
         let Some((hit, tab)) = with(|ui| {
             let hit = hit_at(ui, x, y);
             let pressed = std::mem::replace(&mut ui.pressed, Hit::None);
@@ -793,9 +877,7 @@ mod native {
     }
 
     unsafe fn refresh_tabs(hwnd: HWND) {
-        let Some(tabs) =
-            state::with(|browser| browser.tabs.iter().map(Tab::dto).collect::<Vec<_>>())
-        else {
+        let Some(tabs) = state::with(|browser| browser.tab_dtos()) else {
             return;
         };
         // Whether the address box holds text the user typed, which a page update must
@@ -814,11 +896,17 @@ mod native {
             let switched = active_id != ui.address_tab;
             ui.address_tab = active_id;
             let text = (switched || !ui.focused || !typed).then_some(address);
+            let room = zoom_room(ui);
             ui.tabs = tabs;
-            (ui.edit, text)
+            (ui.edit, text, room != zoom_room(ui))
         });
-        if let Some((edit, Some(text))) = update {
-            set_edit_text(edit, &text);
+        if let Some((edit, text, resize)) = update {
+            if let Some(text) = text {
+                set_edit_text(edit, &text);
+            }
+            if resize {
+                place_edit();
+            }
         }
         invalidate(hwnd);
     }
@@ -1589,6 +1677,24 @@ mod native {
             );
         }
 
+        if let Some(label) = zoom_label(ui) {
+            SelectObject(dc, ui.toast_font.into());
+            let right = layout.pill.right - s(13.0);
+            let mut rect = RECT {
+                left: right - zoom_room(ui),
+                right,
+                ..layout.pill
+            };
+            let mut value = wide(&label);
+            SetTextColor(dc, color(palette.muted));
+            DrawTextW(
+                dc,
+                &mut value,
+                &mut rect,
+                DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX,
+            );
+        }
+
         draw_tabs(ui, dc, &layout);
         settings_icon(ui, dc, layout.settings, ui.hover == Hit::Settings);
 
@@ -1704,22 +1810,25 @@ mod native {
                 bottom: s(45.0),
             };
             x += width + gap;
-            let background = if tab.active {
-                rounded(
-                    ui,
-                    dc,
-                    rect,
-                    s(9.0),
-                    palette.active_tab,
-                    None,
-                    palette.shell,
-                );
-                palette.active_tab
+            // The tab shown beside the active one in a split gets a fainter plate.
+            let plate = if tab.active {
+                Some(palette.active_tab)
+            } else if tab.paired {
+                Some(mix(palette.active_tab, palette.shell, 50))
             } else {
-                palette.shell
+                None
+            };
+            let background = match plate {
+                Some(plate) => {
+                    rounded(ui, dc, rect, s(9.0), plate, None, palette.shell);
+                    plate
+                }
+                None => palette.shell,
             };
             let dot = if tab.active {
                 palette.ink
+            } else if tab.paired {
+                palette.muted
             } else if tab.sleeping {
                 mix(palette.faint, background, 35)
             } else {
@@ -1762,6 +1871,8 @@ mod native {
             if label.right > label.left {
                 let ink = if tab.active {
                     palette.ink
+                } else if tab.paired {
+                    palette.muted
                 } else {
                     palette.faint
                 };

@@ -98,7 +98,8 @@ Inactive views are hidden and paused immediately. Rust closes views idle for one
 minute, the least recently used views above `maxLiveTabs`, and an inactive view when
 Windows reports high memory pressure. Reactivation creates a fresh view at the
 recorded URL; page state is not restored. The default `maxLiveTabs: 1` keeps only
-the selected page resident.
+the selected page resident. The two tabs of a split count as one: while either is
+active both stay live, and off screen they sleep together.
 
 ## Building
 
