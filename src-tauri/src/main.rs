@@ -9,6 +9,7 @@ mod engine;
 mod keepass;
 mod memory;
 mod privacy;
+mod profile;
 mod state;
 mod toolbar;
 mod window;
@@ -69,6 +70,7 @@ fn run() -> Result<(), String> {
     if let Some(mut browser) = state::take() {
         let lock = browser.session_lock.take();
         let dir = browser.session_dir.clone();
+        profile::save(&browser.config_dir, &dir);
         drop(browser);
         privacy::remove_session(&dir, lock);
     }

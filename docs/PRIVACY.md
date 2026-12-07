@@ -8,7 +8,11 @@ gone when that process closes.
 - the small internal `preferences.json` file;
 - `keepassxc.bin`, only once Still has been paired with KeePassXC: the pairing name
   and key, encrypted for the Windows user (DPAPI). Deleting it just means approving
-  Still in KeePassXC again.
+  Still in KeePassXC again;
+- `devtools.json`, only once the developer tools have been used: their settings
+  (such as the Welcome tab being off, layout and theme), copied from the session on
+  close. Values that could name a site (breakpoints, history, searches, addresses)
+  are never copied.
 
 Still is a portable exe: it installs nothing and registers nothing with Windows.
 
@@ -73,6 +77,10 @@ abandoned profiles are removed before a later session starts.
 - Every site is asked for US English (`Accept-Language: en-US`), the most common
   setting, whatever language Windows uses. Notification and location prompts are
   refused without asking.
+- Developer tools open only with the `F12` shortcut. Pages cannot open them, and the
+  right-click "Inspect" item and `Ctrl+Shift+I` stay off. Some optional DevTools
+  panels (such as the Welcome tab) load from Microsoft; turned off once, they stay
+  off, since DevTools settings are kept between sessions.
 - Only HTTP, HTTPS, and the blank document WebView2 starts popups with may navigate.
 - No Still telemetry service or analytics dependency.
 - Visual preferences are data, not executable code. They cannot disable

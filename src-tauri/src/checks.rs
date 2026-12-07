@@ -8,8 +8,9 @@ const ENGINE: &str = include_str!("engine.rs");
 const TOOLBAR: &str = include_str!("toolbar.rs");
 const WINDOW: &str = include_str!("window.rs");
 const KEEPASS: &str = include_str!("keepass.rs");
+const PROFILE: &str = include_str!("profile.rs");
 
-fn all_sources() -> [(&'static str, &'static str); 7] {
+fn all_sources() -> [(&'static str, &'static str); 8] {
     [
         ("main.rs", MAIN),
         ("browser.rs", BROWSER),
@@ -18,6 +19,7 @@ fn all_sources() -> [(&'static str, &'static str); 7] {
         ("toolbar.rs", TOOLBAR),
         ("window.rs", WINDOW),
         ("keepass.rs", KEEPASS),
+        ("profile.rs", PROFILE),
     ]
 }
 
@@ -87,6 +89,15 @@ fn pages_get_compacted_scripts_that_keep_their_checks() {
     assert!(consent.len() < include_str!("consent.js").len() * 2 / 3);
     assert!(!consent.contains("\n  ") && !fill.contains("\n  "));
     assert!(fill.starts_with('(') && fill.contains("if(location.host!==e)return`moved`"));
+}
+
+#[test]
+fn developer_tools_open_only_from_the_shortcut() {
+    // On just long enough to open the window, so "Inspect" and Ctrl+Shift+I stay off.
+    let compact: String = BROWSER.split_whitespace().collect();
+    assert!(compact.contains(
+        "SetAreDevToolsEnabled(true);let_=view.core.OpenDevToolsWindow();let_=settings.SetAreDevToolsEnabled(false);"
+    ));
 }
 
 #[test]
