@@ -65,6 +65,17 @@ pub fn prepare(config: &CustomizationConfig, config_dir: &Path, session_dir: &Pa
         &["net", "network_prediction_options"],
         json!(2),
     );
+    // Only the route the system uses (the VPN when one is on) may carry WebRTC.
+    let webrtc = if config.privacy.webrtc_main_route_only {
+        "default_public_interface_only"
+    } else {
+        "default"
+    };
+    set(
+        &mut preferences,
+        &["webrtc", "ip_handling_policy"],
+        json!(webrtc),
+    );
     write(&preferences_path, &preferences);
 
     let state_path = session_dir.join(r"EBWebView\Local State");
@@ -199,6 +210,10 @@ mod tests {
         assert_eq!(preferences["profile"]["cookie_controls_mode"], 1);
         assert_eq!(preferences["enable_a_ping"], false);
         assert_eq!(preferences["net"]["network_prediction_options"], 2);
+        assert_eq!(
+            preferences["webrtc"]["ip_handling_policy"],
+            "default_public_interface_only"
+        );
         assert_eq!(state["dns_over_https"]["mode"], "secure");
         assert_eq!(state["dns_over_https"]["templates"], DNS_TEMPLATE);
     }

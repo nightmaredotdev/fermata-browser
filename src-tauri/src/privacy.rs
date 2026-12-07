@@ -163,6 +163,8 @@ fn forget_download_origin(path: &str) {
 }
 
 thread_local! {
+    /// Site storage this session used: (site whose tab it belongs to, what to clear).
+    static STORED: RefCell<Vec<(String, Stored)>> = const { RefCell::new(Vec::new()) };
     /// Cookies of sites without a tab wait for a live page to delete them through.
     static SWEEP_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Per tab, the plain-HTTP address whose HTTPS version is loading, and that
@@ -253,10 +255,7 @@ pub fn upgrade_timed_out() {
         })
         .flatten();
         if let Some(view) = view {
-            plain_http(entry.original.host_str().unwrap_or_default().to_owned());
-            unsafe {
-                let _ = view.core.Navigate(&HSTRING::from(entry.original.as_str()));
-            }
+            fall_back(&view.core, &entry.original);
         }
     }
 }
@@ -264,6 +263,42 @@ pub fn upgrade_timed_out() {
 fn plain_http(host: String) {
     crate::toolbar::toast(&format!("Not encrypted: {host} has no HTTPS."));
     PLAIN_HOSTS.with(|hosts| hosts.borrow_mut().push(host));
+}
+
+fn strict_https() -> bool {
+    state::with(|browser| browser.config.privacy.strict_https).unwrap_or(false)
+}
+
+/// A page whose HTTPS version failed: loads over plain HTTP, or with strict HTTPS on,
+/// is refused (the tab keeps the HTTPS attempt's error page).
+fn fall_back(core: &ICoreWebView2, original: &Url) {
+    let host = original.host_str().unwrap_or_default().to_owned();
+    if strict_https() {
+        crate::toolbar::toast(&format!(
+            "Refused: {host} has no HTTPS (strict HTTPS is on)."
+        ));
+        return;
+    }
+    plain_http(host);
+    unsafe {
+        let _ = core.Navigate(&HSTRING::from(original.as_str()));
+    }
+}
+
+/// With strict HTTPS on, a plain-HTTP page that would load unencrypted (a site sending
+/// its own page to HTTP, or a host already known to lack HTTPS) is refused.
+fn refused_plain_http(url: &Url, redirected: bool) -> bool {
+    if !strict_https() || browser::https_upgrade(url).is_none() {
+        return false;
+    }
+    let host = url.host_str().unwrap_or_default().to_owned();
+    let known = PLAIN_HOSTS.with(|hosts| hosts.borrow().contains(&host));
+    if redirected || known {
+        crate::toolbar::toast(&format!(
+            "Refused: {host} has no HTTPS (strict HTTPS is on)."
+        ));
+    }
+    redirected || known
 }
 
 /// After a navigation: if the HTTPS version of a page failed, the plain-HTTP page loads.
@@ -294,9 +329,91 @@ fn upgrade_finished(
     if success.as_bool() || status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
         return;
     }
-    plain_http(original.host_str().unwrap_or_default().to_owned());
-    unsafe {
-        let _ = core.Navigate(&HSTRING::from(original.as_str()));
+    fall_back(core, &original);
+}
+
+/// Storage a site used, cleared by the same rule as cookies.
+#[derive(PartialEq)]
+enum Stored {
+    /// A page's own storage (local storage, IndexedDB, caches, service workers).
+    Origin(url::Origin),
+    /// A frame from another site: its storage is kept apart per page site, under
+    /// WebView2's storage key ("frame origin/^0page site").
+    Partition(String),
+}
+
+/// What a frame stores, for a frame showing `frame` in a page showing `page`.
+fn frame_storage(frame: &Url, page: &Url) -> Stored {
+    let page_site = crate::blocker::site_of(page);
+    if crate::blocker::site_of(frame) == page_site {
+        return Stored::Origin(frame.origin());
+    }
+    Stored::Partition(format!(
+        "{}/^0{}://{page_site}",
+        frame.origin().ascii_serialization(),
+        page.scheme()
+    ))
+}
+
+fn stored(site: String, storage: Stored) {
+    let forget = state::with(|browser| browser.config.privacy.forget_closed_sites);
+    let web = matches!(&storage, Stored::Origin(origin) if origin.is_tuple())
+        || matches!(storage, Stored::Partition(_));
+    if site.is_empty() || !web || !forget.unwrap_or(false) {
+        return;
+    }
+    STORED.with(|list| {
+        let mut list = list.borrow_mut();
+        if !list
+            .iter()
+            .any(|(known, kept)| *known == site && *kept == storage)
+        {
+            list.push((site, storage));
+        }
+    });
+}
+
+fn open_sites() -> Vec<String> {
+    state::with(|browser| {
+        browser
+            .tabs
+            .iter()
+            .filter_map(|tab| Url::parse(&tab.url).ok())
+            .map(|url| crate::blocker::site_of(&url))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Clears the storage of sites no tab shows any more (see `Stored`).
+fn clear_unopened_storage(core: &ICoreWebView2) {
+    let open = open_sites();
+    let gone = STORED.with(|list| {
+        let mut list = list.borrow_mut();
+        let (gone, kept): (Vec<_>, Vec<_>) =
+            list.drain(..).partition(|(site, _)| !open.contains(site));
+        *list = kept;
+        gone
+    });
+    for (_, storage) in gone {
+        let (method, params) = match storage {
+            Stored::Origin(origin) => (
+                "Storage.clearDataForOrigin",
+                serde_json::json!({ "origin": origin.ascii_serialization(), "storageTypes": "all" }),
+            ),
+            Stored::Partition(key) => (
+                "Storage.clearDataForStorageKey",
+                serde_json::json!({ "storageKey": key, "storageTypes": "all" }),
+            ),
+        };
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = core.CallDevToolsProtocolMethod(
+                &HSTRING::from(method),
+                &HSTRING::from(params.to_string()),
+                &done,
+            );
+        }
     }
 }
 
@@ -318,6 +435,7 @@ fn sweep_if_pending(core: &ICoreWebView2) {
 }
 
 fn sweep(core: &ICoreWebView2) {
+    clear_unopened_storage(core);
     let result = (|| -> windows::core::Result<()> {
         unsafe {
             let manager = core.cast::<ICoreWebView2_2>()?.CookieManager()?;
@@ -329,15 +447,7 @@ fn sweep(core: &ICoreWebView2) {
                         return Ok(());
                     };
                     // Read when the list arrives, so a page opened meanwhile counts.
-                    let open: Vec<String> = state::with(|browser| {
-                        browser
-                            .tabs
-                            .iter()
-                            .filter_map(|tab| Url::parse(&tab.url).ok())
-                            .map(|url| crate::blocker::site_of(&url))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                    let open = open_sites();
                     let mut count = 0;
                     list.Count(&mut count)?;
                     for index in 0..count {
@@ -604,6 +714,15 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                         args.IsRedirected(&mut redirected)?;
                         let mut navigation = 0;
                         args.NavigationId(&mut navigation)?;
+                        if refused_plain_http(&url, redirected.as_bool()) {
+                            args.SetCancel(true)?;
+                            return Ok(());
+                        }
+                        if redirected.as_bool() {
+                            // A hop such as a tracker's redirect: its storage is
+                            // cleared once no tab shows its site.
+                            stored(crate::blocker::site_of(&url), Stored::Origin(url.origin()));
+                        }
                         upgrade_started(tab, &url, navigation);
                         let clean = browser::without_tracking(&url);
                         let target = clean.as_ref().unwrap_or(&url);
@@ -635,6 +754,9 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                     }
                     if success.as_bool() {
                         read_brands(&sender);
+                        if let Some(url) = source(&sender) {
+                            stored(crate::blocker::site_of(&url), Stored::Origin(url.origin()));
+                        }
                     }
                 }
                 browser::page_finished(tab);
@@ -674,7 +796,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         // With blocking on, ad frames are cancelled before their document or
         // subresources load.
         core.add_FrameNavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else {
                     return Ok(());
                 };
@@ -684,6 +806,8 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 let blocking = state::with(|browser| browser.blocking()).unwrap_or(true);
                 if blocking && crate::blocker::should_block_parsed(&url) {
                     args.SetCancel(true)?;
+                } else if let Some(page) = sender.as_ref().and_then(source) {
+                    stored(crate::blocker::site_of(&page), frame_storage(&url, &page));
                 }
                 Ok(())
             })),
@@ -928,5 +1052,18 @@ mod tests {
             1
         );
         assert!(edge_override(r#"{"result":{"type":"undefined"}}"#).is_none());
+    }
+
+    #[test]
+    fn frames_from_other_sites_are_cleared_by_their_storage_key() {
+        let page = Url::parse("https://www.example.com/news").unwrap();
+        let tracker = Url::parse("https://httpbin.org/html").unwrap();
+        // The key WebView2 reported for this frame in a live test.
+        assert!(
+            frame_storage(&tracker, &page)
+                == Stored::Partition("https://httpbin.org/^0https://example.com".into())
+        );
+        let own = Url::parse("https://cdn.example.com/x").unwrap();
+        assert!(frame_storage(&own, &page) == Stored::Origin(own.origin()));
     }
 }
