@@ -939,6 +939,11 @@ mod native {
             }
             WM_CHAR if wparam.0 >= 0x20 => warm_up(),
             WM_PASTE => warm_up(),
+            // Copies go through Still, so Windows keeps them out of clipboard history.
+            WM_COPY | WM_CUT => {
+                copy_selection(hwnd, message == WM_CUT);
+                return LRESULT(0);
+            }
             _ => {}
         }
         CallWindowProcW(previous, hwnd, message, wparam, lparam)
@@ -970,10 +975,39 @@ mod native {
             SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
         } else if ctrl && key == u32::from(VK_BACK.0) {
             delete_word(edit);
+        } else if ctrl && key == u32::from(b'C') {
+            SendMessageW(edit, WM_COPY, None, None);
+        } else if ctrl && key == u32::from(b'X') {
+            SendMessageW(edit, WM_CUT, None, None);
         } else {
             return false;
         }
         true
+    }
+
+    /// Copies (or cuts) the selected text through `clipboard`.
+    unsafe fn copy_selection(edit: HWND, cut: bool) {
+        let (mut start, mut end) = (0u32, 0u32);
+        SendMessageW(
+            edit,
+            EM_GETSEL,
+            Some(WPARAM(std::ptr::from_mut(&mut start) as usize)),
+            Some(LPARAM(std::ptr::from_mut(&mut end) as isize)),
+        );
+        let text: Vec<u16> = edit_text(edit).encode_utf16().collect();
+        let (start, end) = (start as usize, (end as usize).min(text.len()));
+        if start >= end {
+            return;
+        }
+        crate::clipboard::copy(&String::from_utf16_lossy(&text[start..end]));
+        if cut {
+            SendMessageW(
+                edit,
+                EM_REPLACESEL,
+                Some(WPARAM(1)),
+                Some(LPARAM(w!("").as_ptr() as isize)),
+            );
+        }
     }
 
     /// Ctrl+Backspace: deletes the selection, or the word before the caret.
@@ -1113,6 +1147,69 @@ mod native {
             38,
             w!("No referrer to other sites"),
         );
+        let _ = AppendMenuW(
+            menu,
+            item(config.privacy.hide_from_capture),
+            39,
+            w!("Hide from screenshots and screen sharing"),
+        );
+        // Submenus: clearing copied addresses, permissions refused without asking, and
+        // which downloads ask first.
+        let (Ok(clearing), Ok(permissions), Ok(downloads)) =
+            (CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu())
+        else {
+            let _ = DestroyMenu(menu);
+            return;
+        };
+        for (index, seconds) in crate::customization::CLIPBOARD_CLEAR_SECONDS
+            .iter()
+            .enumerate()
+        {
+            let label = match seconds {
+                0 => "Never".to_owned(),
+                60 => "After 1 minute".to_owned(),
+                _ => format!("After {seconds} seconds"),
+            };
+            let checked = config.privacy.clipboard_clear_seconds == *seconds;
+            let _ = AppendMenuW(clearing, item(checked), 40 + index, &HSTRING::from(label));
+        }
+        for (index, (name, label, _)) in crate::customization::PERMISSIONS.iter().enumerate() {
+            let refused = config
+                .privacy
+                .refused_permissions
+                .iter()
+                .any(|refused| refused == name);
+            let _ = AppendMenuW(
+                permissions,
+                item(refused),
+                50 + index,
+                &HSTRING::from(*label),
+            );
+        }
+        for (index, (value, label)) in crate::customization::ASK_BEFORE_DOWNLOAD.iter().enumerate()
+        {
+            let checked = config.privacy.ask_before_download == *value;
+            let _ = AppendMenuW(downloads, item(checked), 70 + index, &HSTRING::from(*label));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            clearing.0 as usize,
+            w!("Clear copied addresses"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            permissions.0 as usize,
+            w!("Refuse without asking"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            downloads.0 as usize,
+            w!("Ask before downloading"),
+        );
 
         let mut point = POINT {
             x: anchor.right,
@@ -1146,6 +1243,26 @@ mod native {
             36 => config.privacy.strict_https = !config.privacy.strict_https,
             37 => config.privacy.webrtc_main_route_only = !config.privacy.webrtc_main_route_only,
             38 => config.privacy.no_cross_site_referrer = !config.privacy.no_cross_site_referrer,
+            39 => config.privacy.hide_from_capture = !config.privacy.hide_from_capture,
+            40..=49 => match crate::customization::CLIPBOARD_CLEAR_SECONDS.get(command - 40) {
+                Some(seconds) => config.privacy.clipboard_clear_seconds = *seconds,
+                None => return,
+            },
+            50..=69 => {
+                let Some((name, _, _)) = crate::customization::PERMISSIONS.get(command - 50) else {
+                    return;
+                };
+                let refused = &mut config.privacy.refused_permissions;
+                if refused.iter().any(|refused| refused == name) {
+                    refused.retain(|refused| refused != name);
+                } else {
+                    refused.push((*name).to_owned());
+                }
+            }
+            70..=79 => match crate::customization::ASK_BEFORE_DOWNLOAD.get(command - 70) {
+                Some((value, _)) => config.privacy.ask_before_download = (*value).into(),
+                None => return,
+            },
             _ => return,
         }
         browser::run(Action::Preferences(Box::new(config)));

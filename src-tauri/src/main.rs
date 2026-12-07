@@ -4,6 +4,7 @@ mod blocker;
 mod browser;
 #[cfg(test)]
 mod checks;
+mod clipboard;
 mod customization;
 mod engine;
 mod keepass;
@@ -62,9 +63,14 @@ fn run() -> Result<(), String> {
 
     let hwnd = window::create()?;
     toolbar::create(hwnd)?;
+    if state::with(|browser| browser.config.privacy.hide_from_capture).unwrap_or(false) {
+        window::hide_from_capture(true);
+    }
     window::show();
     browser::run(browser::Action::NewTab);
     window::run_loop();
+    // An address Still copied does not outlive it on the clipboard.
+    clipboard::clear();
 
     // The engine has exited (or did not answer in time); its profile can go now.
     if let Some(mut browser) = state::take() {

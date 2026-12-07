@@ -19,7 +19,10 @@ use webview2_com::{
     PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
     WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
-use windows::core::{Interface, BOOL, HSTRING, PWSTR};
+use windows::core::{w, Interface, BOOL, HSTRING, PWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO,
+};
 
 const CONSENT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/consent.js"));
 const YOUTUBE_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/youtube.js"));
@@ -637,6 +640,175 @@ pub fn set_color_scheme(core: &ICoreWebView2, theme: &str) {
     }
 }
 
+/// A download waiting for the user's answer.
+struct Asking {
+    tab: u64,
+    args: ICoreWebView2DownloadStartingEventArgs,
+    deferral: ICoreWebView2Deferral,
+    name: String,
+    from: String,
+    size: i64,
+    runnable: bool,
+}
+
+thread_local! {
+    static ASKING: RefCell<Vec<Asking>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Files that run code when opened: programs, scripts, installers, shortcuts and disk
+/// images (which can hold programs).
+const RUNNABLE: &[&str] = &[
+    "appinstaller",
+    "application",
+    "appref-ms",
+    "appx",
+    "appxbundle",
+    "bat",
+    "cmd",
+    "com",
+    "cpl",
+    "exe",
+    "hta",
+    "img",
+    "iso",
+    "jar",
+    "js",
+    "jse",
+    "lnk",
+    "msi",
+    "msix",
+    "msixbundle",
+    "msp",
+    "pif",
+    "ps1",
+    "psm1",
+    "reg",
+    "scr",
+    "url",
+    "vbe",
+    "vbs",
+    "vhd",
+    "vhdx",
+    "wsf",
+    "wsh",
+];
+
+fn is_runnable(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| RUNNABLE.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+fn download_name(args: &ICoreWebView2DownloadStartingEventArgs) -> String {
+    let path = read_text(|raw| unsafe { args.ResultFilePath(raw) }).unwrap_or_default();
+    Path::new(&path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into())
+}
+
+fn size_text(bytes: i64) -> Option<String> {
+    let bytes = u64::try_from(bytes).ok().filter(|bytes| *bytes > 0)?;
+    let units = [("GB", 1u64 << 30), ("MB", 1 << 20), ("KB", 1 << 10)];
+    Some(match units.iter().find(|(_, size)| bytes >= *size) {
+        Some((unit, size)) => format!("{:.1} {unit}", bytes as f64 / *size as f64),
+        None => format!("{bytes} bytes"),
+    })
+}
+
+/// Asks about the waiting downloads, one at a time.
+pub fn ask_downloads() {
+    crate::window::kill_timer(crate::window::DOWNLOAD_TIMER);
+    let waiting = ASKING.with(|asking| std::mem::take(&mut *asking.borrow_mut()));
+    for download in waiting {
+        let mut text = format!("Save \u{201c}{}\u{201d}", download.name);
+        if !download.from.is_empty() {
+            text.push_str(&format!(" from {}", download.from));
+        }
+        text.push('?');
+        if let Some(size) = size_text(download.size) {
+            text.push_str(&format!("\n\n{size}"));
+        }
+        if download.runnable {
+            text.push_str("\n\nThis is a program or script: it can change your PC when run. Save it only if you trust where it comes from.");
+        }
+        let style = if download.runnable {
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2
+        } else {
+            MB_YESNO | MB_ICONQUESTION
+        };
+        let answer = unsafe {
+            MessageBoxW(
+                Some(crate::window::hwnd()),
+                &HSTRING::from(text),
+                w!("Download"),
+                style,
+            )
+        };
+        if answer == IDYES {
+            let _ = start_download(download.tab, &download.args);
+        } else {
+            unsafe {
+                let _ = download.args.SetCancel(true);
+            }
+            crate::toolbar::toast(&format!("Not saved: {}", download.name));
+        }
+        unsafe {
+            let _ = download.deferral.Complete();
+        }
+    }
+}
+
+/// Lets a download save to the Downloads folder; the toolbar reports its start and end.
+fn start_download(
+    tab: u64,
+    args: &ICoreWebView2DownloadStartingEventArgs,
+) -> windows::core::Result<()> {
+    let path = read_text(|raw| unsafe { args.ResultFilePath(raw) }).unwrap_or_default();
+    let name = download_name(args);
+    browser::download_started(tab, &name);
+    let operation = unsafe { args.DownloadOperation()? };
+    let mut state_token = 0;
+    unsafe {
+        operation.add_StateChanged(
+            &StateChangedEventHandler::create(Box::new(move |sender, _| {
+                let Some(sender) = sender else {
+                    return Ok(());
+                };
+                let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                sender.State(&mut state)?;
+                if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                    let saved = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                    if saved {
+                        forget_download_origin(&path);
+                    }
+                    browser::download_finished(tab, &name, saved);
+                }
+                Ok(())
+            })),
+            &mut state_token,
+        )
+    }
+}
+
+/// The settings name of a WebView2 permission (see `customization::PERMISSIONS`).
+fn permission_name(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static str> {
+    Some(match kind {
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microphone",
+        COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE => "files",
+        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "location",
+        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
+        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "clipboard",
+        COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS => "fonts",
+        COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT => "screens",
+        COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS => "sensors",
+        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => "downloads",
+        _ => return None,
+    })
+}
+
 /// Runs a script in a page without waiting for its result.
 pub fn run_script(core: &ICoreWebView2, script: &str) {
     let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
@@ -894,15 +1066,25 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
             &mut token,
         )?;
 
-        // Notification and location prompts are refused without asking.
+        // Permissions chosen in the settings menu are refused without asking; WebView2
+        // asks for the rest, and an answer lasts until Still closes.
         core.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
                     let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
                     args.PermissionKind(&mut kind)?;
-                    if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS
-                        || kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION
-                    {
+                    let refused = permission_name(kind).is_some_and(|name| {
+                        state::with(|browser| {
+                            browser
+                                .config
+                                .privacy
+                                .refused_permissions
+                                .iter()
+                                .any(|refused| refused == name)
+                        })
+                        .unwrap_or(true)
+                    });
+                    if refused {
                         args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
                     }
                 }
@@ -911,41 +1093,45 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
             &mut token,
         )?;
 
-        // Downloads go to the Downloads folder without WebView2's download panel; the
-        // toolbar reports each start and end.
+        // Downloads go to the Downloads folder without WebView2's download panel, after
+        // asking first if the settings say so (see `ask_downloads`).
         let core4: ICoreWebView2_4 = core.cast()?;
         core4.add_DownloadStarting(
-            &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+            &DownloadStartingEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else {
                     return Ok(());
                 };
                 args.SetHandled(true)?;
-                let path = read_text(|raw| args.ResultFilePath(raw)).unwrap_or_default();
-                let name = Path::new(&path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "file".into());
-                browser::download_started(tab, &name);
+                let name = download_name(&args);
+                let runnable = is_runnable(&name);
+                let mode =
+                    state::with(|browser| browser.config.privacy.ask_before_download.clone())
+                        .unwrap_or_default();
+                if mode == "never" || (mode == "programs" && !runnable) {
+                    return start_download(tab, &args);
+                }
                 let operation = args.DownloadOperation()?;
-                let mut state_token = 0;
-                operation.add_StateChanged(
-                    &StateChangedEventHandler::create(Box::new(move |sender, _| {
-                        let Some(sender) = sender else {
-                            return Ok(());
-                        };
-                        let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                        sender.State(&mut state)?;
-                        if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
-                            let saved = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
-                            if saved {
-                                forget_download_origin(&path);
-                            }
-                            browser::download_finished(tab, &name, saved);
-                        }
-                        Ok(())
-                    })),
-                    &mut state_token,
-                )?;
+                let from = read_uri(|raw| operation.Uri(raw))
+                    .filter(|url| url.host_str().is_some())
+                    .or_else(|| sender.as_ref().and_then(source))
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let mut size = 0;
+                let _ = operation.TotalBytesToReceive(&mut size);
+                let deferral = args.GetDeferral()?;
+                ASKING.with(|asking| {
+                    asking.borrow_mut().push(Asking {
+                        tab,
+                        args: args.clone(),
+                        deferral,
+                        name,
+                        from,
+                        size,
+                        runnable,
+                    });
+                });
+                // Asked from the window's message loop, not inside WebView2's event.
+                crate::window::set_timer(crate::window::DOWNLOAD_TIMER, 1);
                 Ok(())
             })),
             &mut token,
@@ -1056,6 +1242,25 @@ mod tests {
             1
         );
         assert!(edge_override(r#"{"result":{"type":"undefined"}}"#).is_none());
+    }
+
+    #[test]
+    fn programs_and_scripts_ask_before_downloading() {
+        for name in [
+            "setup.EXE",
+            "run.ps1",
+            "invoice.pdf.exe",
+            "disk.iso",
+            "go.lnk",
+        ] {
+            assert!(is_runnable(name), "{name}");
+        }
+        for name in ["photo.jpg", "notes.pdf", "archive.zip", "exe", "file"] {
+            assert!(!is_runnable(name), "{name}");
+        }
+        assert_eq!(size_text(1536).as_deref(), Some("1.5 KB"));
+        assert_eq!(size_text(3 << 20).as_deref(), Some("3.0 MB"));
+        assert_eq!(size_text(-1), None);
     }
 
     #[test]
