@@ -72,7 +72,7 @@
   for (const type of ['loadedmetadata', 'play', 'playing', 'timeupdate']) document.addEventListener(type, answerAd, true);
 
   const style = document.createElement('style');
-  style.textContent = '#masthead-ad,#player-ads,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,ytd-statement-banner-renderer,.ytp-ad-overlay-container,ytd-rich-item-renderer:has(ytd-ad-slot-renderer){display:none!important}' +
+  style.textContent = '#masthead-ad,#player-ads,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,ytd-statement-banner-renderer,.ytp-ad-overlay-container,ytd-rich-item-renderer:has(ytd-ad-slot-renderer),ytd-rich-section-renderer:has(ytd-feed-nudge-renderer){display:none!important}' +
     '.ad-showing video,.ad-showing .ytp-ad-module,.ad-showing .ytp-ad-player-overlay-layout{opacity:0!important}';
   attach(style);
 })();

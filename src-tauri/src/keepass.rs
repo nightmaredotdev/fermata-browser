@@ -13,7 +13,6 @@
 //! example while the user approves or unlocks) never blocks Still.
 
 use crate::{state, toolbar, window};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use crypto_box::aead::Aead;
 use crypto_box::{PublicKey, SalsaBox, SecretKey};
 use serde_json::{json, Value};
@@ -115,7 +114,7 @@ pub fn fill() {
     let secret = SecretKey::from(random::<32>());
     let mut request = Request {
         pipe,
-        client_id: BASE64.encode(random::<24>()),
+        client_id: base64_encode(&random::<24>()),
         host_key: None,
         nonce: random::<24>(),
         step: Step::Keys,
@@ -131,8 +130,8 @@ pub fn fill() {
     };
     let message = json!({
         "action": "change-public-keys",
-        "publicKey": BASE64.encode(request.secret.public_key().as_bytes()),
-        "nonce": BASE64.encode(request.nonce),
+        "publicKey": base64_encode(request.secret.public_key().as_bytes()),
+        "nonce": base64_encode(&request.nonce),
         "clientID": request.client_id,
     });
     if !write(&request, &message) {
@@ -305,11 +304,11 @@ fn error_text((code, message): (i64, String), host: &str) -> String {
 fn send_associate(request: &mut Request) -> Result<(), String> {
     let pairing = Pairing {
         id: String::new(),
-        key: BASE64.encode(random::<32>()),
+        key: base64_encode(&random::<32>()),
     };
     let message = json!({
         "action": "associate",
-        "key": BASE64.encode(request.secret.public_key().as_bytes()),
+        "key": base64_encode(request.secret.public_key().as_bytes()),
         "idKey": pairing.key,
     });
     request.pairing = Some(pairing);
@@ -322,8 +321,8 @@ fn send_associate(request: &mut Request) -> Result<(), String> {
 /// pairing (error 8) then leads to pairing for real.
 fn send_check(request: &mut Request) -> Result<(), String> {
     let pairing = load_pairing().unwrap_or_else(|| Pairing {
-        id: BASE64.encode(random::<16>()),
-        key: BASE64.encode(random::<32>()),
+        id: base64_encode(&random::<16>()),
+        key: base64_encode(&random::<32>()),
     });
     send_test(request, &pairing)
 }
@@ -360,8 +359,8 @@ fn send(
         .map_err(|_| "Could not encrypt the request.")?;
     let mut envelope = json!({
         "action": action,
-        "message": BASE64.encode(sealed),
-        "nonce": BASE64.encode(request.nonce),
+        "message": base64_encode(&sealed),
+        "nonce": base64_encode(&request.nonce),
         "clientID": request.client_id,
     });
     if unlock {
@@ -381,7 +380,7 @@ fn open(request: &Request, reply: &Value) -> Result<Value, String> {
     let host_key = request.host_key.as_ref().ok_or("No key from KeePassXC.")?;
     let nonce: [u8; 24] = reply["nonce"]
         .as_str()
-        .and_then(|nonce| BASE64.decode(nonce).ok())
+        .and_then(base64_decode)
         .and_then(|nonce| nonce.try_into().ok())
         .ok_or("KeePassXC sent an unexpected reply.")?;
     if nonce != incremented(request.nonce) {
@@ -389,7 +388,7 @@ fn open(request: &Request, reply: &Value) -> Result<Value, String> {
     }
     let sealed = reply["message"]
         .as_str()
-        .and_then(|message| BASE64.decode(message).ok())
+        .and_then(base64_decode)
         .ok_or("KeePassXC sent an unexpected reply.")?;
     let plain = SalsaBox::new(host_key, &request.secret)
         .decrypt((&nonce).into(), sealed.as_slice())
@@ -537,7 +536,54 @@ fn take_message(received: &mut Vec<u8>) -> Option<Value> {
 }
 
 fn decode_key(text: Option<&str>) -> Option<[u8; 32]> {
-    BASE64.decode(text?).ok()?.try_into().ok()
+    base64_decode(text?)?.try_into().ok()
+}
+
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard base64 with padding (RFC 4648), as keepassxc-browser uses.
+fn base64_encode(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk.iter().enumerate().fold(0u32, |group, (index, byte)| {
+            group | u32::from(*byte) << (16 - 8 * index)
+        });
+        for index in 0..4 {
+            if index <= chunk.len() {
+                let sextet = (group >> (18 - 6 * index)) & 63;
+                text.push(char::from(BASE64_ALPHABET[sextet as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
+/// Decodes standard padded base64; `None` for anything malformed.
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let text = text.as_bytes();
+    if !text.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
+    let groups = text.len() / 4;
+    for (number, quad) in text.chunks(4).enumerate() {
+        let padding = quad.iter().rev().take_while(|&&c| c == b'=').count();
+        if padding > 2 || (padding > 0 && number + 1 != groups) {
+            return None;
+        }
+        let mut group = 0u32;
+        for &c in &quad[..4 - padding] {
+            let value = BASE64_ALPHABET.iter().position(|&a| a == c)?;
+            group = group << 6 | value as u32;
+        }
+        group <<= 6 * padding as u32;
+        let kept = 3 - padding;
+        bytes.extend_from_slice(&group.to_be_bytes()[1..=kept]);
+    }
+    Some(bytes)
 }
 
 fn random<const N: usize>() -> [u8; N] {
@@ -619,6 +665,31 @@ fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_matches_rfc_4648() {
+        let vectors = [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ];
+        for (plain, encoded) in vectors {
+            assert_eq!(base64_encode(plain.as_bytes()), encoded);
+            assert_eq!(base64_decode(encoded).as_deref(), Some(plain.as_bytes()));
+        }
+        let every_byte: Vec<u8> = (0..=255).collect();
+        assert_eq!(base64_decode(&base64_encode(&every_byte)), Some(every_byte));
+        assert_eq!(base64_encode(&[0xfb, 0xff]), "+/8=");
+        for malformed in [
+            "Zm9", "Zg=a", "Z===", "Zg==Zg==", "Zm9v!A==", "Zm 9v", "====",
+        ] {
+            assert_eq!(base64_decode(malformed), None, "{malformed}");
+        }
+    }
 
     #[test]
     fn nonces_increment_like_libsodium() {

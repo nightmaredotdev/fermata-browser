@@ -69,7 +69,8 @@ mod native {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
-        TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+        TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+        VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -77,6 +78,7 @@ mod native {
     const WM_TOAST: u32 = WM_APP + 2;
     const WM_FOCUS_ADDRESS: u32 = WM_APP + 3;
     const WM_SETTINGS: u32 = WM_APP + 5;
+    const WM_MODE: u32 = WM_APP + 6;
     // Edit control messages, defined here to avoid the large Win32_UI_Controls feature.
     const EM_GETSEL: u32 = 0x00b0;
     const EM_SETSEL: u32 = 0x00b1;
@@ -98,6 +100,8 @@ mod native {
         static PENDING_TOAST: RefCell<Option<String>> = const { RefCell::new(None) };
         /// Set when a key press in the address box was handled, so its character is dropped.
         static SUPPRESS_CHAR: Cell<bool> = const { Cell::new(false) };
+        /// The picture-in-picture tab and where its sound controls are in its strip.
+        static PIP_SOUND: Cell<Option<(u64, SoundZones)>> = const { Cell::new(None) };
         /// Set once typing has asked for the engine to warm up, until the box is left.
         static WARM_SENT: Cell<bool> = const { Cell::new(false) };
     }
@@ -157,6 +161,14 @@ mod native {
         Close,
     }
 
+    /// The address box finds in the page and searches this session's history too.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        Address,
+        Find,
+        History,
+    }
+
     struct Ui {
         hwnd: HWND,
         edit: HWND,
@@ -185,6 +197,12 @@ mod native {
         group: Option<RECT>,
         /// The last press on a tab: when, and which tab, to notice a double-click.
         last_tab_click: Option<(i32, u64)>,
+        /// What the address box is for right now.
+        mode: Mode,
+        /// "3/12" while finding in the page.
+        find_label: Option<String>,
+        /// Where each tab's dot and sound mark are, for tabs playing sound or muted.
+        sound_rects: Vec<Option<SoundZones>>,
         /// Smooth shapes, drawn once at 4x and scaled down (see `cached`).
         shapes: Vec<(Shape, HBITMAP)>,
     }
@@ -263,23 +281,155 @@ mod native {
         }
     }
 
-    /// The active tab's zoom, as shown at the end of the address box; none at 100%.
+    /// What shows at the end of the address box: the matches while finding, otherwise
+    /// the active tab's zoom (none at 100%).
     fn zoom_label(ui: &Ui) -> Option<String> {
-        let percent = ui.tabs.iter().find(|tab| tab.active)?.zoom_percent;
-        (percent != 100).then(|| format!("{percent}%"))
+        match ui.mode {
+            Mode::Find => ui.find_label.clone(),
+            Mode::History => None,
+            Mode::Address => {
+                let percent = ui.tabs.iter().find(|tab| tab.active)?.zoom_percent;
+                (percent != 100).then(|| format!("{percent}%"))
+            }
+        }
     }
 
-    /// The room the zoom label takes at the end of the address box.
+    /// The room that label takes at the end of the address box.
     fn zoom_room(ui: &Ui) -> i32 {
-        if zoom_label(ui).is_some() {
-            px(ui.dpi, 40.0)
-        } else {
-            0
+        match zoom_label(ui) {
+            Some(_) if ui.mode == Mode::Find => px(ui.dpi, 56.0),
+            Some(_) => px(ui.dpi, 40.0),
+            None => 0,
         }
     }
 
     fn inside(rect: &RECT, x: i32, y: i32) -> bool {
         x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+    }
+
+    /// The room a tab's sound bars take after its dot, at 100% scale.
+    const SOUND_WIDTH: f64 = 19.0;
+
+    /// Where a tab's sound controls are: its dot plays or pauses (while it has sound to
+    /// pause), the small bar turns the sound down and the big bar turns it up.
+    #[derive(Clone, Copy)]
+    pub struct SoundZones {
+        dot: Option<RECT>,
+        down: RECT,
+        up: RECT,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SoundHit {
+        Play,
+        Down,
+        Up,
+    }
+
+    impl SoundZones {
+        fn hit(&self, x: i32, y: i32) -> Option<SoundHit> {
+            if self.dot.is_some_and(|dot| inside(&dot, x, y)) {
+                Some(SoundHit::Play)
+            } else if inside(&self.down, x, y) {
+                Some(SoundHit::Down)
+            } else if inside(&self.up, x, y) {
+                Some(SoundHit::Up)
+            } else {
+                None
+            }
+        }
+    }
+
+    /// What a click on a tab's sound controls does: left plays, pauses or changes the
+    /// volume; right mutes or unmutes.
+    fn sound_click(id: u64, hit: SoundHit, right: bool) {
+        browser::run(match (right, hit) {
+            (true, _) => Action::ToggleMute(Some(id)),
+            (false, SoundHit::Play) => Action::TogglePlay(id),
+            (false, SoundHit::Down) => Action::Volume(id, -0.1),
+            (false, SoundHit::Up) => Action::Volume(id, 0.1),
+        });
+    }
+
+    /// A tab's dot: filled, hollow while loading, or half its size while its sound is
+    /// paused.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_dot(
+        ui: &mut Ui,
+        dc: HDC,
+        tab: &TabDto,
+        center_x: i32,
+        center_y: i32,
+        dot: u32,
+        behind: u32,
+        dpi: u32,
+    ) {
+        let s = |value: f64| px(dpi, value);
+        if tab.paused {
+            // An odd size, so it sits centred in the ring like the full dot.
+            circle(ui, dc, center_x, center_y, s(4.0) | 1, dot, None, behind);
+            return;
+        }
+        let outline = tab.loading.then_some((dot, s(1.5).max(1)));
+        let inner = if tab.loading { behind } else { dot };
+        circle(ui, dc, center_x, center_y, s(7.0), inner, outline, behind);
+    }
+
+    /// A tab's sound bars after its dot: full while it plays, faded while paused or
+    /// muted, struck through when muted. Returns where its controls are within `area`.
+    unsafe fn draw_sound(
+        dc: HDC,
+        tab: &TabDto,
+        center_x: i32,
+        area: RECT,
+        dot: u32,
+        dpi: u32,
+    ) -> SoundZones {
+        let palette = DARK;
+        let s = |value: f64| px(dpi, value);
+        let center_y = (area.top + area.bottom) / 2;
+        // Clear of the ring an active or isolated tab's dot has (13 px across).
+        let left = center_x + s(10.0);
+        let bars = if tab.muted || (tab.paused && !tab.audible) {
+            palette.faint
+        } else {
+            dot
+        };
+        let brush = CreateSolidBrush(color(bars));
+        for (offset, height) in [(0.0, 6.0), (6.0, 10.0)] {
+            let bar = RECT {
+                left: left + s(offset),
+                right: left + s(offset) + s(2.0).max(1),
+                top: center_y - s(height) / 2,
+                bottom: center_y + s(height) / 2,
+            };
+            FillRect(dc, &bar, brush);
+        }
+        let _ = DeleteObject(brush.into());
+        if tab.muted {
+            let pen = CreatePen(PS_SOLID, s(1.5).max(1), color(palette.muted));
+            let previous = SelectObject(dc, pen.into());
+            let _ = MoveToEx(dc, left - s(1.0), center_y + s(6.0), None);
+            let _ = LineTo(dc, left + s(9.0), center_y - s(6.0));
+            SelectObject(dc, previous);
+            let _ = DeleteObject(pen.into());
+        }
+        SoundZones {
+            dot: (tab.audible || tab.paused).then_some(RECT {
+                right: left - s(2.0),
+                ..area
+            }),
+            down: RECT {
+                left: left - s(2.0),
+                right: left + s(4.0),
+                ..area
+            },
+            up: RECT {
+                left: left + s(4.0),
+                right: left + s(SOUND_WIDTH) - s(3.0),
+                ..area
+            },
+        }
     }
 
     fn hit_at(ui: &Ui, x: i32, y: i32) -> Hit {
@@ -325,12 +475,383 @@ mod native {
     /// Shows the current tabs and address.
     pub fn refresh() {
         post(WM_TABS);
+        crate::pip::repaint();
+    }
+
+    /// Draws the tab or history list: rows like tabs (dot and title, the site muted at
+    /// the end), the marked row on the active tab's plate.
+    pub fn paint_panel(
+        dc: HDC,
+        rect: RECT,
+        rows: &[crate::panel::Row],
+        highlight: Option<usize>,
+        empty: &str,
+        dpi: u32,
+    ) {
+        let palette = DARK;
+        let s = |value: f64| px(dpi, value);
+        let row_height = s(f64::from(crate::panel::ROW));
+        let pad = s(f64::from(crate::panel::PAD));
+        unsafe {
+            let brush = CreateSolidBrush(color(palette.panel));
+            FillRect(dc, &rect, brush);
+            let _ = DeleteObject(brush.into());
+            let border = CreateSolidBrush(color(palette.stroke()));
+            FrameRect(dc, &rect, border);
+            let _ = DeleteObject(border.into());
+        }
+        with(|ui| unsafe {
+            let previous = SelectObject(dc, ui.tab_font.into());
+            SetBkMode(dc, TRANSPARENT);
+            if rows.is_empty() && !empty.is_empty() {
+                let line = RECT {
+                    left: rect.left + s(14.0),
+                    right: rect.right - s(14.0),
+                    top: rect.top + pad,
+                    bottom: rect.top + pad + row_height,
+                };
+                text(dc, empty, line, palette.faint);
+            }
+            for (index, row) in rows.iter().enumerate() {
+                let top = rect.top + pad + index as i32 * row_height;
+                let line = RECT {
+                    left: rect.left + pad,
+                    right: rect.right - pad,
+                    top,
+                    bottom: top + row_height,
+                };
+                let marked = highlight == Some(index);
+                let background = if marked {
+                    rounded(ui, dc, line, s(9.0), palette.raised(), None, palette.panel);
+                    palette.raised()
+                } else {
+                    palette.panel
+                };
+                let center_y = (line.top + line.bottom) / 2;
+                let mut left = line.left + s(10.0);
+                if let Some(live) = row.dot {
+                    let dot = if marked {
+                        palette.ink
+                    } else if live {
+                        palette.faint
+                    } else {
+                        mix(palette.faint, background, 35)
+                    };
+                    circle(
+                        ui,
+                        dc,
+                        left + s(3.5),
+                        center_y,
+                        s(7.0),
+                        dot,
+                        None,
+                        background,
+                    );
+                    left += s(15.0);
+                }
+                let mut title = RECT {
+                    left,
+                    right: line.right - s(10.0),
+                    ..line
+                };
+                if !row.detail.is_empty() {
+                    let width = text_width(dc, &row.detail).min((title.right - title.left) / 3);
+                    let detail = RECT {
+                        left: title.right - width,
+                        ..title
+                    };
+                    text(dc, &row.detail, detail, palette.faint);
+                    title.right = detail.left - s(10.0);
+                }
+                let ink = if marked { palette.ink } else { palette.muted };
+                text(dc, &row.title, title, ink);
+            }
+            SelectObject(dc, previous);
+        });
+    }
+
+    /// Draws the picture-in-picture window's strip like the active tab: its dot (hollow
+    /// while loading) and title, which hides when the window is too narrow for it.
+    pub fn paint_pip_strip(dc: HDC, strip: RECT, flash: Option<String>, dpi: u32) {
+        let palette = DARK;
+        let background = palette.active_tab;
+        let s = |value: f64| px(dpi, value);
+        let tab = state::with(|browser| {
+            let id = browser.pip?;
+            browser
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| tab.dto())
+        })
+        .flatten();
+        unsafe {
+            let brush = CreateSolidBrush(color(background));
+            FillRect(dc, &strip, brush);
+            let _ = DeleteObject(brush.into());
+        }
+        PIP_SOUND.set(None);
+        let Some(tab) = tab else {
+            return;
+        };
+        with(|ui| unsafe {
+            let center_x = strip.left + s(14.0) + s(3.5);
+            let center_y = (strip.top + strip.bottom) / 2;
+            let halo = mix(palette.ink, background, 16);
+            circle(ui, dc, center_x, center_y, s(13.0), halo, None, background);
+            if tab.isolated {
+                let ring = Some((palette.ink, s(1.0).max(1)));
+                circle(ui, dc, center_x, center_y, s(13.0), halo, ring, background);
+            }
+            draw_dot(ui, dc, &tab, center_x, center_y, palette.ink, halo, dpi);
+            let sound = tab.audible || tab.muted || tab.paused;
+            let zones = sound.then(|| draw_sound(dc, &tab, center_x, strip, palette.ink, dpi));
+            PIP_SOUND.set(zones.map(|zones| (tab.id, zones)));
+            let label = RECT {
+                left: strip.left + s(29.0) + if sound { s(SOUND_WIDTH) } else { 0 },
+                right: strip.right - s(14.0),
+                ..strip
+            };
+            if label.right - label.left >= s(40.0) {
+                let previous = SelectObject(dc, ui.tab_font.into());
+                SetBkMode(dc, TRANSPARENT);
+                let title = flash.as_deref().unwrap_or(tab_title(&tab));
+                text(dc, title, label, palette.ink);
+                SelectObject(dc, previous);
+            }
+        });
+    }
+
+    /// Where the picture-in-picture player's controls are.
+    #[derive(Clone, Copy, Default)]
+    pub struct PlayerZones {
+        pub play: RECT,
+        pub slider: RECT,
+        pub label: RECT,
+    }
+
+    /// Draws the picture-in-picture player shown instead of a page with sound when the
+    /// window is short: a round play or pause button, the volume as a slider, and the
+    /// level (or "Muted"), which mutes when clicked.
+    pub fn paint_pip_player(dc: HDC, area: RECT, volume: Option<u32>, dpi: u32) -> PlayerZones {
+        let palette = DARK;
+        let s = |value: f64| px(dpi, value);
+        let background = palette.shell;
+        let tab = state::with(|browser| {
+            let id = browser.pip?;
+            browser
+                .tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| tab.dto())
+        })
+        .flatten();
+        let Some(tab) = tab else {
+            return PlayerZones::default();
+        };
+        with(|ui| unsafe {
+            let center_y = (area.top + area.bottom) / 2;
+            // The play or pause button.
+            let size = s(30.0);
+            let center_x = area.left + s(10.0) + size / 2;
+            circle(
+                ui,
+                dc,
+                center_x,
+                center_y,
+                size,
+                palette.active_tab,
+                None,
+                background,
+            );
+            let brush = CreateSolidBrush(color(palette.ink));
+            if tab.paused {
+                let pen = CreatePen(PS_SOLID, 1, color(palette.ink));
+                let previous_pen = SelectObject(dc, pen.into());
+                let previous_brush = SelectObject(dc, brush.into());
+                let points = [
+                    POINT {
+                        x: center_x - s(4.0),
+                        y: center_y - s(6.0),
+                    },
+                    POINT {
+                        x: center_x + s(6.0),
+                        y: center_y,
+                    },
+                    POINT {
+                        x: center_x - s(4.0),
+                        y: center_y + s(6.0),
+                    },
+                ];
+                let _ = Polygon(dc, &points);
+                SelectObject(dc, previous_brush);
+                SelectObject(dc, previous_pen);
+                let _ = DeleteObject(pen.into());
+            } else {
+                for left in [center_x - s(5.0), center_x + s(1.5)] {
+                    let bar = RECT {
+                        left,
+                        right: left + s(3.5),
+                        top: center_y - s(6.0),
+                        bottom: center_y + s(6.0),
+                    };
+                    FillRect(dc, &bar, brush);
+                }
+            }
+            let _ = DeleteObject(brush.into());
+            let play = RECT {
+                left: center_x - size / 2,
+                right: center_x + size / 2,
+                top: center_y - size / 2,
+                bottom: center_y + size / 2,
+            };
+            // The level, or "Muted".
+            let label = RECT {
+                left: area.right - s(54.0),
+                right: area.right - s(8.0),
+                top: center_y - s(12.0),
+                bottom: center_y + s(12.0),
+            };
+            let previous = SelectObject(dc, ui.tab_font.into());
+            SetBkMode(dc, TRANSPARENT);
+            let level = if tab.muted {
+                "Muted".to_owned()
+            } else {
+                volume.map_or_else(|| "…".to_owned(), |volume| format!("{volume}%"))
+            };
+            text(
+                dc,
+                &level,
+                label,
+                if tab.muted {
+                    palette.faint
+                } else {
+                    palette.muted
+                },
+            );
+            SelectObject(dc, previous);
+            // The volume slider.
+            let track = RECT {
+                left: play.right + s(14.0),
+                right: label.left - s(12.0),
+                top: center_y - s(2.0),
+                bottom: center_y + s(2.0),
+            };
+            if track.right > track.left {
+                let ink = if tab.muted {
+                    palette.faint
+                } else {
+                    palette.ink
+                };
+                rounded(ui, dc, track, s(2.0), palette.active_tab, None, background);
+                if let Some(volume) = volume {
+                    let filled_to =
+                        track.left + (track.right - track.left) * volume.min(100) as i32 / 100;
+                    let filled = RECT {
+                        right: filled_to.max(track.left + s(4.0)),
+                        ..track
+                    };
+                    rounded(ui, dc, filled, s(2.0), ink, None, background);
+                    circle(ui, dc, filled_to, center_y, s(12.0), ink, None, background);
+                }
+            }
+            PlayerZones {
+                play,
+                slider: RECT {
+                    top: center_y - s(12.0),
+                    bottom: center_y + s(12.0),
+                    left: track.left - s(6.0),
+                    right: track.right + s(6.0),
+                },
+                label,
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    /// Whether a point in the picture-in-picture window is on its sound controls.
+    pub fn pip_sound_at(x: i32, y: i32) -> bool {
+        PIP_SOUND
+            .get()
+            .is_some_and(|(_, zones)| zones.hit(x, y).is_some())
+    }
+
+    /// A click in the picture-in-picture window, on its sound controls if there.
+    pub fn pip_sound_click(x: i32, y: i32, right: bool) {
+        if let Some((id, zones)) = PIP_SOUND.get() {
+            if let Some(hit) = zones.hit(x, y) {
+                sound_click(id, hit, right);
+            }
+        }
     }
 
     /// Shows a short message in the toolbar.
     pub fn toast(message: &str) {
         PENDING_TOAST.with(|pending| *pending.borrow_mut() = Some(message.to_owned()));
         post(WM_TOAST);
+    }
+
+    /// Turns the address box into a find field for the active page.
+    pub fn start_find() {
+        post_with(WM_MODE, 1);
+    }
+
+    /// Turns the address box into a search through this session's history.
+    pub fn start_history() {
+        post_with(WM_MODE, 2);
+    }
+
+    fn post_with(message: u32, value: usize) {
+        if let Some(toolbar) = hwnd_of(&TOOLBAR) {
+            unsafe {
+                let _ = PostMessageW(Some(toolbar), message, WPARAM(value), LPARAM(0));
+            }
+        }
+    }
+
+    /// Shows how many matches finding found ("3/12"), or nothing.
+    pub fn set_find_label(label: Option<String>) {
+        let changed = with(|ui| {
+            let changed = ui.find_label != label;
+            ui.find_label = label;
+            changed
+        });
+        if changed == Some(true) {
+            unsafe {
+                place_edit();
+                if let Some(toolbar) = hwnd_of(&TOOLBAR) {
+                    invalidate(toolbar);
+                }
+            }
+        }
+    }
+
+    /// The address box on the screen, for the history list under it.
+    pub fn address_screen_rect() -> RECT {
+        let Some((pill, toolbar)) = with(|ui| (layout(ui.width, ui.dpi).pill, ui.hwnd)) else {
+            return RECT::default();
+        };
+        let mut corners = [
+            POINT {
+                x: pill.left,
+                y: pill.top,
+            },
+            POINT {
+                x: pill.right,
+                y: pill.bottom,
+            },
+        ];
+        unsafe {
+            for corner in &mut corners {
+                let _ = ClientToScreen(toolbar, corner);
+            }
+        }
+        RECT {
+            left: corners[0].x,
+            top: corners[0].y,
+            right: corners[1].x,
+            bottom: corners[1].y,
+        }
     }
 
     /// Moves keyboard focus to the address box and selects its text.
@@ -362,6 +883,20 @@ mod native {
     }
 
     /// The window color behind the toolbar, which is all an empty tab shows.
+    /// The notes' font and colours: font, ink, panel, border, and a panel brush.
+    pub fn notes_style() -> Option<(HFONT, COLORREF, COLORREF, COLORREF, HBRUSH)> {
+        let palette = DARK;
+        with(|ui| {
+            (
+                ui.address_font,
+                color(palette.ink),
+                color(palette.panel),
+                color(palette.stroke()),
+                ui.panel_brush,
+            )
+        })
+    }
+
     pub fn background() -> COLORREF {
         color(shell())
     }
@@ -497,6 +1032,9 @@ mod native {
                 drag: None,
                 group: None,
                 last_tab_click: None,
+                mode: Mode::Address,
+                find_label: None,
+                sound_rects: Vec::new(),
                 shapes: Vec::new(),
             };
             UI.with(|cell| *cell.borrow_mut() = Some(ui));
@@ -657,8 +1195,18 @@ mod native {
                         WARM_SENT.set(false);
                         invalidate(hwnd);
                     }
+                    EN_CHANGE => {
+                        if let Some((mode, edit)) = with(|ui| (ui.mode, ui.edit)) {
+                            match mode {
+                                Mode::Find => crate::find::search(&edit_text(edit)),
+                                Mode::History => browser::history_filter(&edit_text(edit)),
+                                Mode::Address => {}
+                            }
+                        }
+                    }
                     EN_KILLFOCUS => {
                         with(|ui| ui.focused = false);
+                        leave_mode();
                         restore_address();
                         // Leaving the box without opening a page drops the warmed-up view.
                         browser::run(Action::CoolDown);
@@ -686,6 +1234,24 @@ mod native {
             }
             WM_LBUTTONUP => {
                 left_up(hwnd, x, y);
+                return LRESULT(0);
+            }
+            // Right-clicking a tab's sound mark mutes or unmutes it.
+            WM_RBUTTONUP => {
+                let found = with(|ui| match hit_at(ui, x, y) {
+                    Hit::Tab(index) => ui
+                        .sound_rects
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .and_then(|zones| zones.hit(x, y))
+                        .zip(ui.tabs.get(index).map(|tab| tab.id)),
+                    _ => None,
+                })
+                .flatten();
+                if let Some((hit, id)) = found {
+                    sound_click(id, hit, true);
+                }
                 return LRESULT(0);
             }
             WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
@@ -756,6 +1322,15 @@ mod native {
             }
             WM_SETTINGS => {
                 show_settings_menu(hwnd);
+                return LRESULT(0);
+            }
+            WM_MODE => {
+                let mode = if wparam.0 == 1 {
+                    Mode::Find
+                } else {
+                    Mode::History
+                };
+                enter_mode(mode);
                 return LRESULT(0);
             }
             _ => {}
@@ -863,7 +1438,7 @@ mod native {
                 .flatten();
                 if let Some(id) = popped {
                     with(|ui| ui.pressed = Hit::None);
-                    browser::run(Action::PopOut(Some(id)));
+                    browser::run(Action::PopOut(id));
                     return;
                 }
                 if let (Some(id), Ok(()), Some(toolbar)) =
@@ -899,25 +1474,46 @@ mod native {
             })
             .unwrap_or(false);
             let mut point = POINT::default();
+            let mut window = RECT::default();
+            let _ = GetCursorPos(&mut point);
+            let _ = GetWindowRect(crate::window::hwnd(), &mut window);
+            let outside = !inside(&window, point.x, point.y);
             if leaves {
                 browser::run(Action::LeaveSplit(Some(id)));
-            } else if GetCursorPos(&mut point).is_ok() {
+            } else if outside {
+                // Dropped outside the window: the tab goes to picture-in-picture.
+                crate::split::show_preview(None);
+                browser::run(Action::Pip(Some(id)));
+            } else {
                 crate::split::drop_tab(id, point);
             }
             return;
         }
-        let Some((hit, tab)) = with(|ui| {
+        let Some((hit, tab, sound)) = with(|ui| {
             let hit = hit_at(ui, x, y);
             let pressed = std::mem::replace(&mut ui.pressed, Hit::None);
-            let tab = match hit {
-                Hit::Tab(index) => ui.tabs.get(index).map(|tab| tab.id),
-                _ => None,
+            let (tab, sound) = match hit {
+                Hit::Tab(index) => (
+                    ui.tabs.get(index).map(|tab| tab.id),
+                    ui.sound_rects
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .and_then(|zones| zones.hit(x, y)),
+                ),
+                _ => (None, None),
             };
-            (if hit == pressed { hit } else { Hit::None }, tab)
+            (if hit == pressed { hit } else { Hit::None }, tab, sound)
         }) else {
             return;
         };
         match hit {
+            // The tab's sound controls: its dot and bars.
+            Hit::Tab(_) if sound.is_some() => {
+                if let (Some(id), Some(sound)) = (tab, sound) {
+                    sound_click(id, sound, false);
+                }
+            }
             Hit::Tab(_) => {
                 if let Some(id) = tab {
                     browser::run(Action::Activate(id));
@@ -950,7 +1546,8 @@ mod native {
             // Typed text is kept until the active tab changes, since it belonged to that tab.
             let switched = active_id != ui.address_tab;
             ui.address_tab = active_id;
-            let text = (switched || !ui.focused || !typed).then_some(address);
+            let text = ((switched || !ui.focused || !typed) && ui.mode == Mode::Address)
+                .then_some(address);
             let room = zoom_room(ui);
             ui.tabs = tabs;
             (ui.edit, text, room != zoom_room(ui))
@@ -964,6 +1561,71 @@ mod native {
             }
         }
         invalidate(hwnd);
+    }
+
+    /// Turns the address box into a find or history field, empty and focused.
+    unsafe fn enter_mode(mode: Mode) {
+        let Some((edit, previous)) = with(|ui| (ui.edit, std::mem::replace(&mut ui.mode, mode)))
+        else {
+            return;
+        };
+        if previous == mode {
+            SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            let _ = SetFocus(Some(edit));
+            return;
+        }
+        if previous == Mode::Find {
+            crate::find::stop();
+        } else if previous == Mode::History {
+            browser::history_close();
+        }
+        set_cue(
+            edit,
+            if mode == Mode::Find {
+                "Find in page"
+            } else {
+                "Search this session's history"
+            },
+        );
+        set_edit_text(edit, "");
+        let _ = SetFocus(Some(edit));
+        place_edit();
+        if mode == Mode::History {
+            browser::history_filter("");
+        }
+        if let Some(toolbar) = hwnd_of(&TOOLBAR) {
+            invalidate(toolbar);
+        }
+    }
+
+    /// Turns the address box back into the address box.
+    unsafe fn leave_mode() {
+        let Some((edit, previous)) =
+            with(|ui| (ui.edit, std::mem::replace(&mut ui.mode, Mode::Address)))
+        else {
+            return;
+        };
+        match previous {
+            Mode::Find => crate::find::stop(),
+            Mode::History => browser::history_close(),
+            Mode::Address => return,
+        }
+        set_cue(edit, "Search");
+        restore_address();
+        place_edit();
+        if let Some(toolbar) = hwnd_of(&TOOLBAR) {
+            invalidate(toolbar);
+        }
+    }
+
+    unsafe fn set_cue(edit: HWND, text: &str) {
+        let cue = HSTRING::from(text);
+        SendMessageW(
+            edit,
+            EM_SETCUEBANNER,
+            Some(WPARAM(1)),
+            Some(LPARAM(cue.as_ptr() as isize)),
+        );
     }
 
     /// Shows the active tab's address again, dropping anything typed.
@@ -1039,11 +1701,29 @@ mod native {
 
     unsafe fn handle_key(edit: HWND, key: u32) -> bool {
         if let Some(action) = crate::privacy::forwarded_shortcut(key) {
-            browser::shortcut(action);
+            browser::shortcut(action, None);
             return true;
         }
         let ctrl = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
-        if key == u32::from(VK_RETURN.0) {
+        let shift = GetKeyState(i32::from(VK_SHIFT.0)) < 0;
+        let mode = with(|ui| ui.mode).unwrap_or(Mode::Address);
+        if mode != Mode::Address && key == u32::from(VK_ESCAPE.0) {
+            leave_mode();
+            browser::run(Action::FocusPage);
+        } else if mode == Mode::Find && key == u32::from(VK_RETURN.0) {
+            crate::find::step(!shift);
+        } else if mode == Mode::History && key == u32::from(VK_RETURN.0) {
+            browser::history_open();
+            leave_mode();
+        } else if mode == Mode::History
+            && (key == u32::from(VK_UP.0) || key == u32::from(VK_DOWN.0))
+        {
+            browser::history_move(if key == u32::from(VK_UP.0) { -1 } else { 1 });
+        } else if ctrl && key == u32::from(VK_RETURN.0) {
+            // Ctrl+Enter: a quick look in the picture-in-picture window.
+            browser::run(Action::QuickLook(edit_text(edit)));
+            restore_address();
+        } else if key == u32::from(VK_RETURN.0) {
             browser::run(Action::Navigate(edit_text(edit)));
         } else if key == u32::from(VK_ESCAPE.0) {
             // Leaves the address box, restores the address and returns to the page.
@@ -1180,7 +1860,7 @@ mod native {
                 &HSTRING::from(*label),
             );
         }
-        let switches: [(bool, usize, PCWSTR); 9] = [
+        let switches: [(bool, usize, PCWSTR); 11] = [
             (
                 config.privacy.aggressive_ad_tracker_blocking,
                 31,
@@ -1203,6 +1883,11 @@ mod native {
             ),
             (config.webpage.javascript, 35, w!("JavaScript")),
             (
+                config.webpage.context_menu,
+                40,
+                w!("Right-click menu on pages"),
+            ),
+            (
                 config.privacy.strict_https,
                 36,
                 w!("Strict HTTPS (refuse sites without it)"),
@@ -1216,6 +1901,11 @@ mod native {
                 config.privacy.no_cross_site_referrer,
                 38,
                 w!("No referrer to other sites"),
+            ),
+            (
+                config.privacy.fallbacks,
+                41,
+                w!("Fall back when a service is down"),
             ),
             (
                 config.privacy.hide_from_capture,
@@ -1267,10 +1957,12 @@ mod native {
             33 => config.privacy.encrypted_dns = !config.privacy.encrypted_dns,
             34 => config.privacy.forget_closed_sites = !config.privacy.forget_closed_sites,
             35 => config.webpage.javascript = !config.webpage.javascript,
+            40 => config.webpage.context_menu = !config.webpage.context_menu,
             36 => config.privacy.strict_https = !config.privacy.strict_https,
             37 => config.privacy.webrtc_main_route_only = !config.privacy.webrtc_main_route_only,
             38 => config.privacy.no_cross_site_referrer = !config.privacy.no_cross_site_referrer,
             39 => config.privacy.hide_from_capture = !config.privacy.hide_from_capture,
+            41 => config.privacy.fallbacks = !config.privacy.fallbacks,
             50..=69 => {
                 let Some((name, _, _)) = crate::customization::PERMISSIONS.get(command - 50) else {
                     return;
@@ -1818,7 +2510,13 @@ mod native {
             .tabs
             .iter()
             .map(|tab| {
-                (padding * 2 + s(15.0) + text_width(dc, tab_title(tab))).clamp(s(62.0), max_width)
+                let sound = if tab.audible || tab.muted || tab.paused {
+                    s(SOUND_WIDTH)
+                } else {
+                    0
+                };
+                (padding * 2 + s(15.0) + sound + text_width(dc, tab_title(tab)))
+                    .clamp(s(62.0), max_width)
             })
             .collect();
         let gap = s(6.0);
@@ -1855,6 +2553,7 @@ mod native {
             layout.tabs.bottom,
         );
         ui.tab_rects.clear();
+        ui.sound_rects.clear();
         let mut x = layout.tabs.left - ui.scroll;
         let tabs = ui.tabs.clone();
         let rects = widths
@@ -1930,24 +2629,28 @@ mod native {
                     background,
                 );
             }
-            // A loading tab shows a hollow dot.
-            let outline = tab.loading.then_some((dot, s(1.5).max(1)));
-            let inner = if tab.loading { behind_dot } else { dot };
-            circle(
-                ui,
-                dc,
-                center_x,
-                center_y,
-                s(7.0),
-                inner,
-                outline,
-                behind_dot,
-            );
+            // An isolated tab's dot has a ring around it.
+            if tab.isolated {
+                circle(
+                    ui,
+                    dc,
+                    center_x,
+                    center_y,
+                    s(13.0),
+                    behind_dot,
+                    Some((dot, s(1.0).max(1))),
+                    background,
+                );
+            }
+            draw_dot(ui, dc, tab, center_x, center_y, dot, behind_dot, dpi);
+            let sound = tab.audible || tab.muted || tab.paused;
+            let zones = sound.then(|| draw_sound(dc, tab, center_x, rect, dot, dpi));
             let label = RECT {
-                left: rect.left + padding + s(15.0),
+                left: rect.left + padding + s(15.0) + if sound { s(SOUND_WIDTH) } else { 0 },
                 right: rect.right - padding,
                 ..rect
             };
+            ui.sound_rects.push(zones);
             if label.right > label.left {
                 let ink = if tab.active {
                     palette.ink

@@ -4,7 +4,7 @@
 
 use crate::{
     customization::{self, CustomizationConfig},
-    engine, memory, privacy,
+    engine, memory, panel, pip, privacy,
     split::{self, Pane},
     state::{self, Browser, Tab, View, ViewState, HOME_URL},
     toolbar, window,
@@ -25,9 +25,10 @@ use windows::Win32::Foundation::{E_POINTER, RECT};
 const SLEEP_AFTER: Duration = Duration::from_secs(60);
 const PRESSURE_CHECK_EVERY: Duration = Duration::from_secs(15);
 const MAX_CLOSED: usize = 10;
-const PAUSE_BACKGROUND_SCRIPT: &str = r#"
+const PAUSE_MEDIA_SCRIPT: &str =
+    r#"document.querySelectorAll('audio,video').forEach((media) => media.pause());"#;
+const PAUSE_ANIMATIONS_SCRIPT: &str = r#"
 (() => {
-  document.querySelectorAll('audio,video').forEach((media) => media.pause());
   let style = document.getElementById('__still_background_pause');
   if (!style) {
     style = document.createElement('style');
@@ -43,6 +44,8 @@ const RESUME_ANIMATIONS_SCRIPT: &str =
 /// What the toolbar, keyboard shortcuts and pages can ask for.
 pub enum Action {
     NewTab,
+    /// A new tab with its own cookie jar, like a private window.
+    NewIsolatedTab,
     ReopenTab,
     Activate(u64),
     Close(u64),
@@ -79,8 +82,24 @@ pub enum Action {
     /// Takes a tab (the active one if `None`) out of the split; the tab beside it takes
     /// its space.
     LeaveSplit(Option<u64>),
-    /// Takes a tab (the active one if `None`) out of the split and shows it alone.
-    PopOut(Option<u64>),
+    /// Takes a tab out of the split and shows it alone (double-clicking its tab).
+    PopOut(u64),
+    /// Moves a tab (the active one if `None`) to the picture-in-picture window, or
+    /// brings it back if it is already there.
+    Pip(Option<u64>),
+    /// Opens what was typed in the address box in a new tab in the picture-in-picture
+    /// window (Ctrl+Enter), leaving the current page as it is.
+    QuickLook(String),
+    /// Mutes or unmutes a tab (the active one if `None`).
+    ToggleMute(Option<u64>),
+    /// Pauses what a tab plays, or plays it again.
+    TogglePlay(u64),
+    /// Turns a tab's sound up or down by a step (of 1.0).
+    Volume(u64, f64),
+    /// Sets a tab's volume (0.0 to 1.0), from the picture-in-picture player.
+    SetVolume(u64, f64),
+    /// Opens a page from this session's history, or switches to a tab showing it.
+    OpenHistory(String),
     /// A tab dropped in the middle of a page of the split: it takes that page's place,
     /// trading places if it was on screen too.
     SwapWith {
@@ -140,12 +159,21 @@ pub fn perform(action: Action) {
 }
 
 /// A key combo bound to an action, pressed in a page or in the address box.
-pub fn shortcut(name: &str) {
+/// `from` is the tab whose page had the focus, if any: in the picture-in-picture
+/// window, closing and the picture-in-picture shortcut apply to that page.
+pub fn shortcut(name: &str, from: Option<u64>) {
+    let in_pip = from.filter(|id| pip_tab() == Some(*id));
     let action = match name {
         "focusAddress" => return toolbar::focus_address(),
         "customize" => return toolbar::show_settings(),
         "newTab" => Action::NewTab,
-        "closeTab" => Action::CloseActive,
+        "isolatedTab" => Action::NewIsolatedTab,
+        "closeTab" => in_pip.map_or(Action::CloseActive, Action::Close),
+        "pictureInPicture" => Action::Pip(in_pip),
+        "toggleMute" => Action::ToggleMute(in_pip),
+        "find" => return toolbar::start_find(),
+        "history" => return toolbar::start_history(),
+        "notes" => return crate::notes::toggle(),
         "nextTab" => Action::Cycle(1),
         "previousTab" => Action::Cycle(-1),
         "reopenTab" => Action::ReopenTab,
@@ -168,7 +196,6 @@ pub fn shortcut(name: &str) {
             after: false,
         },
         "leaveSplit" => Action::LeaveSplit(None),
-        "popOutSplit" => Action::PopOut(None),
         "swapSplit" => Action::SwapSplit,
         "turnSplit" => Action::TurnSplit,
         _ => return,
@@ -181,6 +208,16 @@ fn perform_inner(action: Action) -> Result<(), String> {
         Action::NewTab => {
             open_tab(HOME_URL, None)?;
             // A new tab starts in the address bar, ready for typing.
+            toolbar::focus_address();
+        }
+        Action::NewIsolatedTab => {
+            let id = open_tab(HOME_URL, None)?;
+            state::with(|browser| {
+                if let Some(tab) = browser.tab(id) {
+                    tab.jar = Some(id);
+                }
+            });
+            toolbar::refresh();
             toolbar::focus_address();
         }
         Action::ReopenTab => {
@@ -206,18 +243,7 @@ fn perform_inner(action: Action) -> Result<(), String> {
                 navigate(id, &input)?;
             }
         }
-        Action::Cycle(step) => {
-            let next = state::with(|browser| {
-                let count = browser.tabs.len() as isize;
-                let index = browser.tabs.iter().position(|tab| tab.active)?;
-                let next = (index as isize + step).rem_euclid(count) as usize;
-                (next != index).then(|| browser.tabs[next].id)
-            })
-            .flatten();
-            if let Some(id) = next {
-                activate(id)?;
-            }
-        }
+        Action::Cycle(step) => cycle(step),
         Action::Preferences(config) => apply_preferences(*config)?,
         Action::WarmUp => {
             let empty = state::with(|browser| {
@@ -252,6 +278,13 @@ fn perform_inner(action: Action) -> Result<(), String> {
         } => span(dragged, side_by_side, after, dragged)?,
         Action::LeaveSplit(id) => leave_split(id)?,
         Action::PopOut(id) => pop_out(id)?,
+        Action::Pip(id) => picture_in_picture(id)?,
+        Action::QuickLook(input) => quick_look(&input)?,
+        Action::ToggleMute(id) => toggle_mute(id),
+        Action::TogglePlay(id) => toggle_play(id),
+        Action::Volume(id, step) => change_volume(id, step, None),
+        Action::SetVolume(id, to) => change_volume(id, 0.0, Some(to)),
+        Action::OpenHistory(url) => open_history(&url)?,
         Action::SwapWith { target, dragged } => swap_with(target, dragged)?,
         Action::SwapSplit => change_split(Pane::swap_beside),
         Action::TurnSplit => change_split(Pane::turn_beside),
@@ -260,29 +293,13 @@ fn perform_inner(action: Action) -> Result<(), String> {
     Ok(())
 }
 
-thread_local! {
-    /// The last page a split shortcut added: when, which way, and which tab. Pressing the
-    /// same shortcut again quickly stretches that page along the whole edge.
-    static LAST_SPLIT: std::cell::Cell<Option<(std::time::Instant, bool, bool, u64)>> =
-        const { std::cell::Cell::new(None) };
-}
-
 /// Splits the active tab's side with the nearest tab in that direction of the strip that
 /// is not on screen yet. Nothing happens without one, with four pages on screen, or
 /// when the side is too small to cut.
-/// Pressed again quickly, it stretches the page it added along the whole edge.
 fn split_active(side_by_side: bool, after: bool) -> Result<(), String> {
     let Some(active) = active_id() else {
         return Ok(());
     };
-    let last = LAST_SPLIT.take();
-    if let Some((time, way, side, added)) = last {
-        let in_split = state::with(|browser| browser.shown_split().is_some_and(|l| l.has(added)))
-            .unwrap_or(false);
-        if time.elapsed().as_millis() < 700 && way == side_by_side && side == after && in_split {
-            return span(added, side_by_side, after, active);
-        }
-    }
     let partner = state::with(|browser| {
         let on_screen = shown_ids(browser);
         let index = browser.tabs.iter().position(|tab| tab.id == active)?;
@@ -295,21 +312,10 @@ fn split_active(side_by_side: bool, after: bool) -> Result<(), String> {
         found.map(|tab| tab.id)
     })
     .flatten();
-    let Some(partner) = partner else {
-        return Ok(());
-    };
-    place(active, partner, side_by_side, after, active)?;
-    let placed = state::with(|browser| browser.shown_split().is_some_and(|l| l.has(partner)))
-        .unwrap_or(false);
-    if placed {
-        LAST_SPLIT.set(Some((
-            std::time::Instant::now(),
-            side_by_side,
-            after,
-            partner,
-        )));
+    match partner {
+        Some(partner) => place(active, partner, side_by_side, after, active),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Puts `new` along a whole edge of the page area, beside every page of the shown split
@@ -334,6 +340,8 @@ fn span(new: u64, side_by_side: bool, after: bool, focus: u64) -> Result<(), Str
     if placed.is_none() {
         return Ok(());
     }
+    // A tab dragged from the picture-in-picture window joins the split.
+    bring_back(new);
     leave_fullscreen();
     resize_views();
     window::repaint();
@@ -370,6 +378,8 @@ fn place(target: u64, new: u64, side_by_side: bool, after: bool, focus: u64) -> 
     if placed.is_none() {
         return Ok(());
     }
+    // A tab dragged from the picture-in-picture window joins the split.
+    bring_back(new);
     leave_fullscreen();
     resize_views();
     window::repaint();
@@ -439,10 +449,7 @@ fn leave_split(id: Option<u64>) -> Result<(), String> {
 }
 
 /// Takes a tab out of the split and shows it alone; the split stays for the others.
-fn pop_out(id: Option<u64>) -> Result<(), String> {
-    let Some(id) = id.or_else(active_id) else {
-        return Ok(());
-    };
+fn pop_out(id: u64) -> Result<(), String> {
     let removed = state::with(|browser| {
         let layout = browser.split.clone().filter(|layout| layout.has(id))?;
         browser.split = layout.without(id).filter(|rest| rest.tabs().len() > 1);
@@ -472,6 +479,7 @@ fn swap_with(target: u64, dragged: u64) -> Result<(), String> {
     if swapped.is_none() {
         return Ok(());
     }
+    bring_back(dragged);
     resize_views();
     window::repaint();
     activate(dragged)
@@ -514,11 +522,121 @@ fn close_side(path: &[bool], keep_first: bool) -> Result<(), String> {
 
 /// The tabs on screen: the active one, or every tab of the split it is in.
 fn shown_ids(browser: &Browser) -> Vec<u64> {
-    match (browser.shown_split(), browser.active()) {
+    let mut shown = match (browser.shown_split(), browser.active()) {
         (Some(layout), _) => layout.tabs(),
         (None, Some(active)) => vec![active.id],
         (None, None) => Vec::new(),
+    };
+    shown.extend(browser.pip);
+    shown
+}
+
+/// The tab in the picture-in-picture window, if it is open.
+pub fn pip_tab() -> Option<u64> {
+    state::with(|browser| browser.pip).flatten()
+}
+
+/// Moves a tab to the picture-in-picture window (replacing the one there, which goes
+/// back to being a background tab), or brings it back if it is there already. The
+/// main window moves on to the tab beside it. A tab without a page, or the only tab,
+/// stays where it is.
+fn picture_in_picture(id: Option<u64>) -> Result<(), String> {
+    let Some(id) = id.or_else(active_id) else {
+        return Ok(());
+    };
+    if pip_tab() == Some(id) {
+        return activate(id);
     }
+    let movable = state::with(|browser| {
+        browser.tabs.len() > 1
+            && browser
+                .tabs
+                .iter()
+                .any(|tab| tab.id == id && !tab.is_empty())
+    })
+    .unwrap_or(false);
+    if !movable {
+        return Ok(());
+    }
+    if let Some(old) = pip_tab() {
+        bring_back(old);
+    }
+    if state::with(|browser| browser.fullscreen == Some(id)).unwrap_or(false) {
+        leave_fullscreen();
+    }
+    let Some(window) = pip::open() else {
+        return Err("Could not open the picture-in-picture window.".into());
+    };
+    let moved = state::with(|browser| {
+        let index = browser.tabs.iter().position(|tab| tab.id == id)?;
+        let tab = &browser.tabs[index];
+        let (active, opener, view) = (tab.active, tab.opener, tab.live_view());
+        let partner = browser
+            .split
+            .as_ref()
+            .and_then(|split| split.sibling_of(id));
+        if let Some(layout) = browser.split.take() {
+            browser.split = layout.without(id).filter(|rest| rest.tabs().len() > 1);
+        }
+        browser.pip = Some(id);
+        let next = active.then(|| {
+            partner
+                .or(opener)
+                .filter(|other| browser.tabs.iter().any(|tab| tab.id == *other))
+                .unwrap_or_else(|| browser.tabs[if index > 0 { index - 1 } else { 1 }].id)
+        });
+        Some((next, view))
+    })
+    .flatten();
+    let Some((next, view)) = moved else {
+        pip::close();
+        return Ok(());
+    };
+    if let Some(view) = view {
+        unsafe {
+            let _ = view.controller.SetParentWindow(window);
+        }
+    }
+    resize_views();
+    window::repaint();
+    match next {
+        Some(next) => activate(next),
+        None => {
+            sleep_pass();
+            wake_shown();
+            sync_views();
+            Ok(())
+        }
+    }
+}
+
+/// Moves the tab in the picture-in-picture window back into the main window, hidden
+/// until it is shown there, and closes the picture-in-picture window.
+fn bring_back(id: u64) {
+    let view = state::with(|browser| {
+        if browser.pip != Some(id) {
+            return None;
+        }
+        browser.pip = None;
+        Some(browser.tab(id).and_then(|tab| tab.live_view()))
+    })
+    .flatten();
+    let Some(view) = view else {
+        return;
+    };
+    if let Some(view) = view {
+        unsafe {
+            let _ = view.controller.SetIsVisible(false);
+            let _ = view.controller.SetParentWindow(window::hwnd());
+            let _ = view.controller.SetBounds(view_rect(id));
+        }
+        state::with(|browser| {
+            if let Some(tab) = browser.tab(id) {
+                tab.shown = false;
+            }
+        });
+    }
+    pip::close();
 }
 
 /// Requests views for the tabs on screen that have a page but no view.
@@ -611,6 +729,7 @@ fn insert_tab(browser: &mut Browser, url: &str, opener: Option<u64>) -> u64 {
     let id = browser.next_id;
     browser.next_id += 1;
     let mut tab = Tab::new(id, url.to_owned(), display_title_from_url(url), true);
+    tab.jar = jar_of(browser, opener);
     let position = opener
         .and_then(|opener| browser.tabs.iter().position(|other| other.id == opener))
         .map_or(browser.tabs.len(), |index| index + 1);
@@ -630,7 +749,7 @@ pub fn open_popup(
     let exists = state::with(|browser| browser.tabs.iter().any(|tab| tab.id == opener));
     if exists != Some(true) {
         popup.finish(None);
-        queue_sleeping_tab(url);
+        queue_sleeping_tab(url, None);
         return;
     }
     leave_fullscreen();
@@ -659,6 +778,7 @@ fn request_view(id: u64, popup: Option<Popup>) {
         finish_popup(&popup, None);
         return;
     };
+    let jar = state::with(|browser| browser.tab(id).and_then(|tab| tab.jar)).flatten();
     engine::environment(Box::new(move |environment| {
         let environment = match environment {
             Ok(environment) => environment,
@@ -672,9 +792,11 @@ fn request_view(id: u64, popup: Option<Popup>) {
                 Ok(())
             },
         ));
-        if let Err(error) =
-            unsafe { environment.CreateCoreWebView2Controller(window::hwnd(), &handler) }
-        {
+        let created = match jar {
+            Some(jar) => create_isolated(&environment, id, jar, &handler),
+            None => unsafe { environment.CreateCoreWebView2Controller(parent_of(id), &handler) },
+        };
+        if let Err(error) = created {
             view_failed(
                 id,
                 token,
@@ -683,6 +805,456 @@ fn request_view(id: u64, popup: Option<Popup>) {
             );
         }
     }));
+}
+
+/// The cookie jar a tab opened from `opener` shares: the opener's, if it is isolated.
+fn jar_of(browser: &mut Browser, opener: Option<u64>) -> Option<u64> {
+    opener.and_then(|opener| browser.tab(opener)?.jar)
+}
+
+/// Makes the view of an isolated tab: an in-private profile of its own, so its cookies
+/// and storage live only in memory and are gone once its last tab closes.
+fn create_isolated(
+    environment: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
+    id: u64,
+    jar: u64,
+    handler: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+) -> windows::core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment10;
+    use windows::core::{Interface, HSTRING};
+    unsafe {
+        let environment: ICoreWebView2Environment10 = environment.cast()?;
+        let options = environment.CreateCoreWebView2ControllerOptions()?;
+        options.SetProfileName(&HSTRING::from(format!("Isolated{jar}")))?;
+        options.SetIsInPrivateModeEnabled(true)?;
+        environment.CreateCoreWebView2ControllerWithOptions(parent_of(id), &options, handler)
+    }
+}
+
+/// Opens what was typed in a new tab shown in the picture-in-picture window, and
+/// returns to the page.
+fn quick_look(input: &str) -> Result<(), String> {
+    let search = search_template();
+    let target = normalize_input(input, &search)?;
+    if target == HOME_URL {
+        return Ok(());
+    }
+    let previous = active_id();
+    let Some(id) = state::with(|browser| insert_tab(browser, &target, None)) else {
+        return Ok(());
+    };
+    // insert_tab makes the new tab active; the page you were on stays active instead.
+    state::with(|browser| {
+        for tab in &mut browser.tabs {
+            tab.active = Some(tab.id) == previous;
+        }
+    });
+    picture_in_picture(Some(id))?;
+    focus_active();
+    Ok(())
+}
+
+/// The active tab and its live view, if it has one.
+pub fn active_view() -> Option<(u64, View)> {
+    state::with(|browser| {
+        let tab = browser.active()?;
+        Some((tab.id, tab.live_view()?))
+    })
+    .flatten()
+}
+
+/// A page started or stopped playing sound.
+pub fn audio_changed(id: u64, playing: bool) {
+    let changed = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        let changed = tab.audible != playing;
+        if changed && !playing {
+            tab.heard = Some(Instant::now());
+        }
+        // Played again from the page itself.
+        if playing {
+            tab.paused = false;
+        }
+        tab.audible = playing;
+        Some((changed, tab.live_view().filter(|_| changed && playing)))
+    })
+    .flatten();
+    let Some((changed, started)) = changed else {
+        return;
+    };
+    // Finds its players now, so the first click on its sound controls answers at once.
+    if let Some(view) = started {
+        privacy::prime_media(&view.core, id);
+    }
+    if changed {
+        arm_sleep_timer();
+        toolbar::refresh();
+    }
+}
+
+/// Pauses a tab's media from its sound mark, or plays it again. A muted tab that is
+/// silent and not paused is unmuted instead, as there is nothing to pause.
+fn toggle_play(id: u64) {
+    let found = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        let view = tab.live_view()?;
+        let resume = tab.paused;
+        if !resume && !tab.audible {
+            return Some(None);
+        }
+        tab.paused = !resume;
+        Some(Some((view, resume)))
+    })
+    .flatten();
+    match found {
+        Some(Some((view, resume))) => {
+            if resume {
+                privacy::resume_media(&view.core, id);
+            } else {
+                privacy::pause_media(&view.core, id);
+            }
+            toolbar::refresh();
+        }
+        Some(None) => toggle_mute(Some(id)),
+        None => {}
+    }
+}
+
+/// Changes a tab's volume and shows the new level: in the picture-in-picture window if
+/// the tab is there, otherwise in the toolbar.
+fn change_volume(id: u64, step: f64, to: Option<f64>) {
+    let Some((view, audible)) = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        Some((tab.live_view()?, tab.audible))
+    })
+    .flatten() else {
+        return;
+    };
+    let in_pip = pip_tab() == Some(id);
+    // The picture-in-picture strip shows the expected level at once, then the real one.
+    if in_pip && to.is_none() {
+        if let Some(volume) = pip::volume() {
+            let next = (f64::from(volume) + step * 100.0).max(f64::from(volume.min(10)));
+            pip::show_volume(next.clamp(0.0, 100.0) as u32, true);
+        }
+    }
+    privacy::change_volume(&view.core, id, step, to, audible, move |percent| {
+        if in_pip {
+            pip::show_volume(percent, to.is_none() && pip::volume().is_none());
+        } else {
+            toolbar::toast(&format!("Volume {percent}%"));
+        }
+    });
+}
+
+/// Reads the picture-in-picture tab's volume for its player, without changing it.
+pub fn read_pip_volume() {
+    let view = state::with(|browser| {
+        let id = browser.pip?;
+        Some((id, browser.tab(id)?.live_view()?))
+    })
+    .flatten();
+    if let Some((id, view)) = view {
+        privacy::change_volume(&view.core, id, 0.0, None, false, |percent| {
+            pip::show_volume(percent, false);
+        });
+    }
+}
+
+fn toggle_mute(id: Option<u64>) {
+    let Some(id) = id.or_else(active_id) else {
+        return;
+    };
+    let muted = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        tab.muted = !tab.muted;
+        Some((tab.muted, tab.live_view()))
+    })
+    .flatten();
+    if let Some((muted, Some(view))) = muted {
+        set_muted(&view, muted);
+    }
+}
+
+fn set_muted(view: &View, muted: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+    use windows::core::Interface;
+    if let Ok(core) = view.core.cast::<ICoreWebView2_8>() {
+        unsafe {
+            let _ = core.SetIsMuted(muted);
+        }
+    }
+}
+
+/// The rows `Ctrl+Tab` goes through: the tabs in strip order, a split as one row, the
+/// picture-in-picture tab left out.
+fn cycle_rows(browser: &Browser) -> Vec<Vec<u64>> {
+    let mut rows: Vec<Vec<u64>> = Vec::new();
+    let mut last_grouped = false;
+    for tab in &browser.tabs {
+        if browser.pip == Some(tab.id) {
+            continue;
+        }
+        let grouped = browser
+            .split
+            .as_ref()
+            .is_some_and(|split| split.has(tab.id));
+        match rows.last_mut() {
+            Some(row) if grouped && last_grouped => row.push(tab.id),
+            _ => rows.push(vec![tab.id]),
+        }
+        last_grouped = grouped;
+    }
+    rows
+}
+
+struct Cycling {
+    rows: Vec<Vec<u64>>,
+    target: usize,
+    started: Instant,
+    shown: bool,
+}
+
+thread_local! {
+    /// `Ctrl+Tab` in progress: the switch happens once the keys are released.
+    static CYCLING: RefCell<Option<Cycling>> = const { RefCell::new(None) };
+    /// The history entries the list shows (addresses), in order, and the marked one.
+    static HISTORY_VIEW: RefCell<(Vec<String>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+}
+
+/// The list appears only if the keys are still held after this long, so a quick
+/// `Ctrl+Tab` switches without it flashing up.
+const CYCLE_PANEL_AFTER: Duration = Duration::from_millis(120);
+
+/// `Ctrl+Tab` / `Ctrl+Shift+Tab`: marks the next or previous row; the tab switches when
+/// the keys are released (see `cycle_timer`).
+fn cycle(step: isize) {
+    let moved = CYCLING.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let cycling = cell.as_mut()?;
+        let count = cycling.rows.len() as isize;
+        cycling.target = (cycling.target as isize + step).rem_euclid(count) as usize;
+        Some((cycling.shown, cycling.target))
+    });
+    if let Some((shown, target)) = moved {
+        if shown {
+            panel::set_highlight(target);
+        }
+        return;
+    }
+    let Some(rows) = state::with(|browser| cycle_rows(browser)) else {
+        return;
+    };
+    let current = state::with(|browser| {
+        let active = browser.active()?.id;
+        rows.iter().position(|row| row.contains(&active))
+    })
+    .flatten()
+    .unwrap_or(0);
+    if rows.len() < 2 {
+        return;
+    }
+    let target = (current as isize + step).rem_euclid(rows.len() as isize) as usize;
+    CYCLING.with(|cell| {
+        *cell.borrow_mut() = Some(Cycling {
+            rows,
+            target,
+            started: Instant::now(),
+            shown: false,
+        })
+    });
+    window::set_timer(window::CYCLE_TIMER, 30);
+}
+
+/// Watches the held keys while `Ctrl+Tab` is in progress.
+pub fn cycle_timer() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
+    };
+    let held = [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+        .iter()
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0);
+    if !held {
+        commit_cycle(None);
+        return;
+    }
+    let show = CYCLING.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let cycling = cell.as_mut()?;
+        if cycling.shown || cycling.started.elapsed() < CYCLE_PANEL_AFTER {
+            return None;
+        }
+        cycling.shown = true;
+        Some((cycling.rows.clone(), cycling.target))
+    });
+    if let Some((rows, target)) = show {
+        let panel_rows = state::with(|browser| {
+            rows.iter()
+                .map(|row| {
+                    let tabs: Vec<&Tab> = row
+                        .iter()
+                        .filter_map(|id| browser.tabs.iter().find(|tab| tab.id == *id))
+                        .collect();
+                    panel::Row {
+                        title: tabs
+                            .iter()
+                            .map(|tab| tab.title.as_str())
+                            .collect::<Vec<_>>()
+                            .join("  |  "),
+                        detail: String::new(),
+                        dot: Some(tabs.iter().any(|tab| tab.has_view() || tab.is_empty())),
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+        panel::show(panel::Kind::Tabs, panel_rows, target);
+    }
+}
+
+/// Ends `Ctrl+Tab`, switching to the marked row (or `row`, when one was clicked).
+fn commit_cycle(row: Option<usize>) {
+    window::kill_timer(window::CYCLE_TIMER);
+    panel::hide(panel::Kind::Tabs);
+    let Some(cycling) = CYCLING.with(|cell| cell.borrow_mut().take()) else {
+        return;
+    };
+    let Some(ids) = cycling.rows.get(row.unwrap_or(cycling.target)) else {
+        return;
+    };
+    // In a split, the page last used there becomes the active one.
+    let chosen = state::with(|browser| {
+        browser
+            .tabs
+            .iter()
+            .filter(|tab| ids.contains(&tab.id))
+            .max_by_key(|tab| tab.last_active)
+            .map(|tab| tab.id)
+    })
+    .flatten();
+    if let Some(id) = chosen {
+        run(Action::Activate(id));
+    }
+}
+
+/// A row of the list was clicked.
+pub fn panel_clicked(kind: panel::Kind, row: usize) {
+    match kind {
+        panel::Kind::Tabs => commit_cycle(Some(row)),
+        panel::Kind::History => {
+            HISTORY_VIEW.with(|cell| cell.borrow_mut().1 = row);
+            history_open();
+        }
+    }
+}
+
+/// Records a page in this session's history (kept only in memory).
+fn remember_visit(browser: &mut Browser, url: &str, title: &str) {
+    const MAX_HISTORY: usize = 200;
+    browser.history.retain(|(address, _)| address != url);
+    if browser.history.len() == MAX_HISTORY {
+        browser.history.remove(0);
+    }
+    browser.history.push((url.to_owned(), title.to_owned()));
+}
+
+/// Lists this session's pages matching `filter` (in the title or address), newest
+/// first, under the address box.
+pub fn history_filter(filter: &str) {
+    let filter = filter.trim().to_lowercase();
+    let entries = state::with(|browser| {
+        browser
+            .history
+            .iter()
+            .rev()
+            .filter(|(url, title)| {
+                filter.is_empty()
+                    || url.to_lowercase().contains(&filter)
+                    || title.to_lowercase().contains(&filter)
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    let rows = entries
+        .iter()
+        .map(|(url, title)| panel::Row {
+            title: title.clone(),
+            detail: Url::parse(url)
+                .ok()
+                .and_then(|url| {
+                    url.host_str()
+                        .map(|host| host.trim_start_matches("www.").to_owned())
+                })
+                .unwrap_or_default(),
+            dot: None,
+        })
+        .collect();
+    HISTORY_VIEW.with(|cell| {
+        *cell.borrow_mut() = (entries.into_iter().map(|(url, _)| url).collect(), 0);
+    });
+    panel::show(panel::Kind::History, rows, 0);
+}
+
+/// Marks the next or previous history entry.
+pub fn history_move(step: isize) {
+    let marked = HISTORY_VIEW.with(|cell| {
+        let mut view = cell.borrow_mut();
+        let count = view.0.len() as isize;
+        if count == 0 {
+            return None;
+        }
+        view.1 = (view.1 as isize + step).clamp(0, count - 1) as usize;
+        Some(view.1)
+    });
+    if let Some(marked) = marked {
+        panel::set_highlight(marked);
+    }
+}
+
+/// Opens the marked history entry.
+pub fn history_open() {
+    let url = HISTORY_VIEW.with(|cell| {
+        let view = cell.borrow();
+        view.0.get(view.1).cloned()
+    });
+    history_close();
+    if let Some(url) = url {
+        run(Action::OpenHistory(url));
+    }
+}
+
+pub fn history_close() {
+    HISTORY_VIEW.with(|cell| *cell.borrow_mut() = (Vec::new(), 0));
+    panel::hide(panel::Kind::History);
+}
+
+/// Switches to a tab showing `url`, or opens it in a new tab.
+fn open_history(url: &str) -> Result<(), String> {
+    let open = state::with(|browser| {
+        browser
+            .tabs
+            .iter()
+            .find(|tab| tab.url == url && browser.pip != Some(tab.id))
+            .map(|tab| tab.id)
+    })
+    .flatten();
+    match open {
+        Some(id) => activate(id),
+        None => {
+            open_tab(url, None)?;
+            focus_active();
+            Ok(())
+        }
+    }
+}
+
+/// The window a tab's view lives in: the picture-in-picture window or the main one.
+fn parent_of(id: u64) -> windows::Win32::Foundation::HWND {
+    pip_tab()
+        .filter(|pip| *pip == id)
+        .and_then(|_| pip::hwnd())
+        .unwrap_or_else(window::hwnd)
 }
 
 fn is_pending(id: u64, token: u64) -> bool {
@@ -745,14 +1317,19 @@ fn view_created(
         let message = format!("Could not secure the tab view: {error}");
         return view_failed(id, token, &message, popup);
     }
-    let (url, zoom) = state::with(|browser| {
+    let (url, zoom, muted) = state::with(|browser| {
         let tab = browser.tab(id)?;
         tab.view = ViewState::Live(view.clone());
         tab.shown = false;
-        Some((tab.url.clone(), tab.zoom))
+        tab.audible = false;
+        tab.paused = false;
+        Some((tab.url.clone(), tab.zoom, tab.muted))
     })
     .flatten()
-    .unwrap_or_else(|| (String::new(), 1.0));
+    .unwrap_or_else(|| (String::new(), 1.0, false));
+    if muted {
+        set_muted(&view, true);
+    }
     unsafe {
         let _ = view.controller.SetBounds(view_rect(id));
         let _ = view.controller.SetIsVisible(false);
@@ -785,29 +1362,35 @@ fn sync_views() {
     let changes = state::with(|browser| {
         let shown = shown_ids(browser);
         let fullscreen = browser.fullscreen;
+        let pip = browser.pip;
         browser
             .tabs
             .iter_mut()
             .filter_map(|tab| {
                 let want = shown.contains(&tab.id)
                     && !tab.is_empty()
-                    && fullscreen.is_none_or(|id| id == tab.id);
+                    && (fullscreen.is_none_or(|id| id == tab.id) || pip == Some(tab.id));
                 let view = tab.live_view()?;
+                // A page playing sound keeps playing in the background.
+                let playing = tab.audible && !tab.muted;
                 (tab.shown != want).then(|| {
                     tab.shown = want;
-                    (view, want)
+                    (view, want, playing)
                 })
             })
             .collect::<Vec<_>>()
     })
     .unwrap_or_default();
-    for (view, show) in changes {
+    for (view, show, playing) in changes {
         unsafe {
             if show {
                 let _ = view.controller.SetIsVisible(true);
                 privacy::run_script(&view.core, RESUME_ANIMATIONS_SCRIPT);
             } else {
-                privacy::run_script(&view.core, PAUSE_BACKGROUND_SCRIPT);
+                if !playing {
+                    privacy::run_script(&view.core, PAUSE_MEDIA_SCRIPT);
+                }
+                privacy::run_script(&view.core, PAUSE_ANIMATIONS_SCRIPT);
                 let _ = view.controller.SetIsVisible(false);
             }
         }
@@ -907,7 +1490,9 @@ fn close_tab(id: u64, remember: bool) {
     let closed = state::with(|browser| {
         let index = browser.tabs.iter().position(|tab| tab.id == id)?;
         let tab = browser.tabs.remove(index);
-        if remember && (tab.url.starts_with("https://") || tab.url.starts_with("http://")) {
+        privacy::forget_media(tab.id);
+        let web = tab.url.starts_with("https://") || tab.url.starts_with("http://");
+        if remember && web && tab.jar.is_none() {
             if browser.closed.len() == MAX_CLOSED {
                 browser.closed.remove(0);
             }
@@ -917,6 +1502,10 @@ fn close_tab(id: u64, remember: bool) {
             if other.opener == Some(tab.id) {
                 other.opener = None;
             }
+        }
+        let was_pip = browser.pip == Some(tab.id);
+        if was_pip {
+            browser.pip = None;
         }
         // A closed tab leaves the split; the tab beside it takes its space.
         let partner = browser
@@ -936,10 +1525,17 @@ fn close_tab(id: u64, remember: bool) {
         let forget = browser.config.privacy.forget_closed_sites;
         // Not through the closing page: it is gone before the cookie list arrives.
         let through = browser.tabs.iter().find_map(Tab::live_view);
-        Some((tab.live_view(), next, forget, through, partner.is_some()))
+        Some((
+            tab.live_view(),
+            next,
+            forget,
+            through,
+            partner.is_some(),
+            was_pip,
+        ))
     })
     .flatten();
-    let Some((view, next, forget, through, unsplit)) = closed else {
+    let Some((view, next, forget, through, unsplit, was_pip)) = closed else {
         return;
     };
     if unsplit {
@@ -951,6 +1547,9 @@ fn close_tab(id: u64, remember: bool) {
     if let Some(view) = view {
         close_view(&view);
     }
+    if was_pip {
+        pip::close();
+    }
     match next {
         Some(next) => {
             let _ = activate(next);
@@ -960,6 +1559,8 @@ fn close_tab(id: u64, remember: bool) {
 }
 
 fn activate(id: u64) -> Result<(), String> {
+    // Showing the tab in the picture-in-picture window brings it back.
+    bring_back(id);
     let switched = state::with(|browser| {
         let index = browser.tabs.iter().position(|tab| tab.id == id)?;
         let was_active = browser.tabs[index].active;
@@ -983,8 +1584,94 @@ fn activate(id: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// How long searches go to the fallback engine after the configured one could not be
+/// reached, before it is tried again.
+const SEARCH_DOWN_FOR: Duration = Duration::from_secs(300);
+
+thread_local! {
+    /// When the configured search engine was last found unreachable.
+    static SEARCH_DOWN: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The search address to use: the configured one, or the fallback while it is down.
+fn search_template() -> String {
+    let (primary, fallback, fallbacks) = state::with(|browser| {
+        let config = &browser.config;
+        (
+            config.search_url.clone(),
+            config.fallback_search_url.clone(),
+            config.privacy.fallbacks,
+        )
+    })
+    .unwrap_or_default();
+    let down = SEARCH_DOWN
+        .get()
+        .is_some_and(|at| at.elapsed() < SEARCH_DOWN_FOR);
+    if fallbacks && down {
+        fallback
+    } else {
+        primary
+    }
+}
+
+/// A page could not be reached. If it was a search on the configured engine and
+/// fallbacks are on, the same search opens on the fallback engine, which then takes
+/// searches for a few minutes.
+pub fn page_unreachable(id: u64, failed: &str) {
+    let (primary, fallback, fallbacks) = state::with(|browser| {
+        let config = &browser.config;
+        (
+            config.search_url.clone(),
+            config.fallback_search_url.clone(),
+            config.privacy.fallbacks,
+        )
+    })
+    .unwrap_or_default();
+    if !fallbacks || primary == fallback {
+        return;
+    }
+    let Some(query) = search_query(&primary, failed) else {
+        return;
+    };
+    let Ok(target) = Url::parse(&fallback.replacen("%s", &query, 1)) else {
+        return;
+    };
+    SEARCH_DOWN.set(Some(Instant::now()));
+    // The failed search is not a page that was visited.
+    state::with(|browser| browser.history.retain(|(address, _)| address != failed));
+    if let Some(view) = state::with(|browser| browser.tab(id)?.live_view()).flatten() {
+        unsafe {
+            let _ = view
+                .core
+                .Navigate(&windows::core::HSTRING::from(target.as_str()));
+        }
+    }
+    let host = target
+        .host_str()
+        .unwrap_or("the fallback engine")
+        .to_owned();
+    toolbar::toast(&format!(
+        "Your search engine is unreachable; searching with {host}"
+    ));
+}
+
+/// The encoded query of an address made from a search template, if it is one.
+fn search_query(template: &str, address: &str) -> Option<String> {
+    let (before, after) = template.split_once("%s")?;
+    // Compared as the engine shows addresses (a bare host gains a `/`, for one).
+    let before = Url::parse(&format!("{before}x")).ok()?.to_string();
+    let before = before.strip_suffix('x')?;
+    let rest = address.strip_prefix(before)?;
+    let end = if after.is_empty() {
+        rest.find(['&', '#']).unwrap_or(rest.len())
+    } else {
+        rest.find(after).unwrap_or(rest.len())
+    };
+    Some(rest[..end].to_owned()).filter(|query| !query.is_empty())
+}
+
 fn navigate(id: u64, input: &str) -> Result<(), String> {
-    let search = state::with(|browser| browser.config.search_url.clone()).unwrap_or_default();
+    let search = search_template();
     let target = normalize_input(input, &search)?;
     if target == HOME_URL {
         // An empty address empties the tab and ends its page.
@@ -1042,7 +1729,7 @@ fn sleep_pass() -> bool {
             .tabs
             .iter()
             .filter(|tab| can_sleep(browser, tab))
-            .map(|tab| (tab.id, tab.last_active))
+            .map(|tab| (tab.id, idle_since(tab)))
             .collect::<Vec<_>>();
         if candidates.is_empty() {
             return Vec::new();
@@ -1053,11 +1740,13 @@ fn sleep_pass() -> bool {
         let split = browser.split.clone();
         let in_split = |tab: &Tab| split.as_ref().is_some_and(|split| split.has(tab.id));
         let live = |tab: &&Tab| (tab.has_view() || tab.active) && !tab.is_empty();
+        // The picture-in-picture page is on screen and does not count either.
+        let pip = browser.pip;
         let live_count = browser
             .tabs
             .iter()
             .filter(live)
-            .filter(|tab| !in_split(tab))
+            .filter(|tab| !in_split(tab) && pip != Some(tab.id))
             .count()
             + usize::from(browser.tabs.iter().filter(live).any(in_split));
         let overflow = live_count.saturating_sub(max_live);
@@ -1090,6 +1779,7 @@ fn sleep_pass() -> bool {
                 tab.view = ViewState::None;
                 tab.shown = false;
                 tab.loading = false;
+                tab.paused = false;
             }
         }
         views
@@ -1106,10 +1796,21 @@ fn sleep_pass() -> bool {
     !views.is_empty()
 }
 
+/// Since when a background tab has been idle: since it was last active, or last played
+/// sound if that was later.
+fn idle_since(tab: &Tab) -> Instant {
+    tab.heard
+        .map_or(tab.last_active, |heard| heard.max(tab.last_active))
+}
+
 /// Background tabs that may sleep: not on screen, awake, with a page, not downloading,
-/// and not part of an open popup and its opener.
+/// not playing sound, not isolated (sleeping would empty its cookie jar), and not part
+/// of an open popup and its opener.
 fn can_sleep(browser: &Browser, tab: &Tab) -> bool {
     !tab.active
+        && !(tab.audible && !tab.muted)
+        && tab.jar.is_none()
+        && browser.pip != Some(tab.id)
         && !browser.shown_split().is_some_and(|split| split.has(tab.id))
         && tab.has_view()
         && !tab.is_empty()
@@ -1129,7 +1830,7 @@ fn next_sleep_check() -> Option<Duration> {
             .tabs
             .iter()
             .filter(|tab| can_sleep(browser, tab))
-            .map(|tab| tab.last_active)
+            .map(idle_since)
             .min()?;
         Some(
             (oldest + SLEEP_AFTER)
@@ -1161,6 +1862,9 @@ fn view_rect(id: u64) -> RECT {
             .unwrap_or((false, None));
     if fullscreen {
         return window::client_rect();
+    }
+    if pip_tab() == Some(id) {
+        return pip::page_rect();
     }
     split
         .and_then(|split| split::pane_of(id, &split))
@@ -1303,7 +2007,21 @@ pub fn title_changed(id: u64, title: &str) {
         } else {
             clean.chars().take(80).collect()
         };
-        (tab.title != next).then(|| tab.title = next)
+        if tab.title == next {
+            return None;
+        }
+        tab.title = next.clone();
+        let url = tab.url.clone();
+        // The history entry for this page gets its real title.
+        if let Some(entry) = browser
+            .history
+            .iter_mut()
+            .rev()
+            .find(|(address, _)| *address == url)
+        {
+            entry.1 = next;
+        }
+        Some(())
     })
     .flatten();
     if changed.is_some() {
@@ -1317,8 +2035,14 @@ pub fn address_changed(id: u64, url: &Url) {
         return;
     }
     state::with(|browser| {
-        if let Some(tab) = browser.tab(id) {
+        let title = browser.tab(id).map(|tab| {
             tab.url = url.to_string();
+            tab.title.clone()
+        });
+        // An isolated tab's pages stay out of the history, as in a private window.
+        let isolated = browser.tab(id).is_some_and(|tab| tab.jar.is_some());
+        if let (Some(title), false) = (title, isolated) {
+            remember_visit(browser, url.as_str(), &title);
         }
     });
     toolbar::refresh();
@@ -1372,24 +2096,36 @@ fn restart_engine() {
 fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
     let config_dir = state::with(|browser| browser.config_dir.clone()).unwrap_or_default();
     let saved = customization::save(&config_dir, config)?;
-    let (views, blocking_changed, restart, javascript_changed) = state::with(|browser| {
-        let old = &browser.config;
-        let blocking_changed = browser.blocking() != saved.privacy.aggressive_ad_tracker_blocking;
-        // These are read when the engine starts (see profile.rs), so it restarts.
-        let restart = old.performance.software_rendering != saved.performance.software_rendering
-            || old.privacy.encrypted_dns != saved.privacy.encrypted_dns
-            || old.privacy.webrtc_main_route_only != saved.privacy.webrtc_main_route_only
-            || blocking_changed;
-        let javascript_changed = old.webpage.javascript != saved.webpage.javascript;
-        browser.set_config(saved.clone());
-        let views = browser
-            .tabs
-            .iter()
-            .filter_map(Tab::live_view)
-            .collect::<Vec<_>>();
-        (views, blocking_changed, restart, javascript_changed)
-    })
-    .ok_or("Browser state is unavailable.")?;
+    let (views, blocking_changed, restart, javascript_changed, menu_changed) =
+        state::with(|browser| {
+            let old = &browser.config;
+            let blocking_changed =
+                browser.blocking() != saved.privacy.aggressive_ad_tracker_blocking;
+            // These are read when the engine starts (see profile.rs), so it restarts.
+            let restart = old.performance.software_rendering
+                != saved.performance.software_rendering
+                || old.privacy.encrypted_dns != saved.privacy.encrypted_dns
+                || (saved.privacy.encrypted_dns
+                    && old.privacy.fallbacks != saved.privacy.fallbacks)
+                || old.privacy.webrtc_main_route_only != saved.privacy.webrtc_main_route_only
+                || blocking_changed;
+            let javascript_changed = old.webpage.javascript != saved.webpage.javascript;
+            let menu_changed = old.webpage.context_menu != saved.webpage.context_menu;
+            browser.set_config(saved.clone());
+            let views = browser
+                .tabs
+                .iter()
+                .filter_map(Tab::live_view)
+                .collect::<Vec<_>>();
+            (
+                views,
+                blocking_changed,
+                restart,
+                javascript_changed,
+                menu_changed,
+            )
+        })
+        .ok_or("Browser state is unavailable.")?;
     window::hide_from_capture(saved.privacy.hide_from_capture);
     let background = toolbar::view_background();
     for view in &views {
@@ -1398,6 +2134,13 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 &view.core,
                 saved.privacy.aggressive_ad_tracker_blocking,
             );
+        }
+        if menu_changed {
+            unsafe {
+                if let Ok(settings) = view.core.Settings() {
+                    let _ = settings.SetAreDefaultContextMenusEnabled(saved.webpage.context_menu);
+                }
+            }
         }
         if javascript_changed && !restart {
             unsafe {
@@ -1444,6 +2187,7 @@ pub fn shutdown() {
         return;
     };
     window::hide();
+    pip::close();
     for view in &views {
         close_view(view);
     }
@@ -1465,7 +2209,7 @@ const PAGE_STYLE: &str = r#"(() => {
 
 /// Links that ask for a new window (middle-click, Ctrl+click, target=_blank) become
 /// a sleeping tab: only the URL is stored, so nothing loads until it is opened.
-pub fn queue_sleeping_tab(url: Url) {
+pub fn queue_sleeping_tab(url: Url, from: Option<u64>) {
     if !matches!(url.scheme(), "http" | "https") {
         return;
     }
@@ -1474,7 +2218,9 @@ pub fn queue_sleeping_tab(url: Url) {
         browser.next_id += 1;
         let url = url.to_string();
         let title = display_title_from_url(&url);
-        browser.tabs.push(Tab::new(id, url, title, false));
+        let mut tab = Tab::new(id, url, title, false);
+        tab.jar = jar_of(browser, from);
+        browser.tabs.push(tab);
     });
     toolbar::refresh();
 }
@@ -1485,39 +2231,39 @@ pub fn is_allowed_navigation(url: &Url) -> bool {
 }
 
 /// Query parameters that only tie a click to an ad, campaign or profile.
-const TRACKING_PARAMETERS: &[&str] = &[
-    "fbclid",
-    "gclid",
-    "dclid",
-    "gbraid",
-    "wbraid",
-    "msclkid",
-    "yclid",
-    "twclid",
-    "ttclid",
-    "igshid",
-    "mc_cid",
-    "mc_eid",
-    "_hsenc",
-    "_hsmi",
-    "mkt_tok",
-    "li_fat_id",
-    "oly_anon_id",
-    "oly_enc_id",
-    "vero_id",
-    "rb_clickid",
-    "s_cid",
-    "srsltid",
-    "_ga",
-    "_gl",
-];
+const TRACKING_PARAMETERS: &str = concat!(
+    "fbclid\n",
+    "gclid\n",
+    "dclid\n",
+    "gbraid\n",
+    "wbraid\n",
+    "msclkid\n",
+    "yclid\n",
+    "twclid\n",
+    "ttclid\n",
+    "igshid\n",
+    "mc_cid\n",
+    "mc_eid\n",
+    "_hsenc\n",
+    "_hsmi\n",
+    "mkt_tok\n",
+    "li_fat_id\n",
+    "oly_anon_id\n",
+    "oly_enc_id\n",
+    "vero_id\n",
+    "rb_clickid\n",
+    "s_cid\n",
+    "srsltid\n",
+    "_ga\n",
+    "_gl\n",
+);
 
 /// The address without tracking parameters (any `utm_*` and the list above), or `None`
 /// when it has none.
 pub fn without_tracking(url: &Url) -> Option<Url> {
     let tracking = |name: &str| {
         let name = name.to_ascii_lowercase();
-        name.starts_with("utm_") || TRACKING_PARAMETERS.contains(&name.as_str())
+        name.starts_with("utm_") || TRACKING_PARAMETERS.lines().any(|tracking| tracking == name)
     };
     url.query_pairs().any(|(name, _)| tracking(&name)).then(|| {
         let kept: Vec<(String, String)> = url
@@ -1643,6 +2389,32 @@ fn display_title_from_url(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_queries_are_found_in_search_addresses() {
+        let template = "http://localhost:8080/search?q=%s";
+        let typed = normalize_input("rust borrow checker", template).unwrap();
+        assert_eq!(
+            super::search_query(template, &typed).as_deref(),
+            Some("rust+borrow+checker")
+        );
+        assert_eq!(
+            super::search_query(template, "http://localhost:8080/search?q=a&page=2").as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            super::search_query(template, "https://example.com/?q=a"),
+            None
+        );
+        assert_eq!(
+            super::search_query(
+                "https://s.example/%s/results",
+                "https://s.example/cats/results"
+            )
+            .as_deref(),
+            Some("cats")
+        );
+    }
 
     use crate::customization::DEFAULT_SEARCH_URL as SEARCH;
 

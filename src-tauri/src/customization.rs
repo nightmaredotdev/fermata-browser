@@ -6,6 +6,9 @@ use std::{
 
 /// Local SearXNG (see docs/CUSTOMIZATION.md). There is deliberately no fallback engine.
 pub const DEFAULT_SEARCH_URL: &str = "http://localhost:8080/search?q=%s";
+/// Used when the search engine above cannot be reached (with fallbacks on): DuckDuckGo's
+/// page without scripts, light and tracker-free.
+pub const DEFAULT_FALLBACK_SEARCH_URL: &str = "https://html.duckduckgo.com/html/?q=%s";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -19,6 +22,8 @@ pub struct CustomizationConfig {
     pub privacy: PrivacyDeclaration,
     /// Search engine template; `%s` is replaced by the encoded query.
     pub search_url: String,
+    /// Used instead while the search engine cannot be reached, with fallbacks on.
+    pub fallback_search_url: String,
 }
 
 impl Default for CustomizationConfig {
@@ -30,6 +35,7 @@ impl Default for CustomizationConfig {
             performance: Performance::default(),
             privacy: PrivacyDeclaration::default(),
             search_url: DEFAULT_SEARCH_URL.into(),
+            fallback_search_url: DEFAULT_FALLBACK_SEARCH_URL.into(),
         }
     }
 }
@@ -42,6 +48,9 @@ pub struct Webpage {
     pub reduce_motion: IgnoredAny,
     /// Off: pages load without running their scripts (Still's own scripts still run).
     pub javascript: bool,
+    /// The engine's right-click menu on pages (Back, Refresh, Copy, Open link in new
+    /// window, ...). Off: right-clicking a page does nothing.
+    pub context_menu: bool,
 }
 
 impl Default for Webpage {
@@ -49,12 +58,15 @@ impl Default for Webpage {
         Self {
             reduce_motion: IgnoredAny,
             javascript: true,
+            context_menu: true,
         }
     }
 }
 
+// Unknown keys are ignored here, not refused, so a shortcut that was removed (such as
+// `popOutSplit`) does not make an older preferences file invalid.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct Shortcuts {
     pub focus_address: String,
     pub new_tab: String,
@@ -75,8 +87,18 @@ pub struct Shortcuts {
     pub split_above: String,
     /// Takes the active tab out of the split, staying on the split.
     pub leave_split: String,
-    /// Takes the active tab out of the split and shows it alone.
-    pub pop_out_split: String,
+    /// Moves the active tab to the picture-in-picture window, or brings it back.
+    pub picture_in_picture: String,
+    /// Finds in the active page, from the address box.
+    pub find: String,
+    /// Searches the pages visited since Still started, from the address box.
+    pub history: String,
+    /// Mutes or unmutes the active tab.
+    pub toggle_mute: String,
+    /// Shows or hides the notes, kept only until Still closes.
+    pub notes: String,
+    /// Opens a tab with its own cookie jar, like a private window.
+    pub isolated_tab: String,
     /// Swaps the active tab with what shares its line in the split.
     pub swap_split: String,
     /// Turns the split the active tab sits in.
@@ -85,7 +107,7 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     /// UI action names paired with their configured key combos.
-    pub fn actions(&self) -> [(&'static str, &str); 17] {
+    pub fn actions(&self) -> [(&'static str, &str); 22] {
         [
             ("focusAddress", &self.focus_address),
             ("newTab", &self.new_tab),
@@ -101,7 +123,12 @@ impl Shortcuts {
             ("splitBelow", &self.split_below),
             ("splitAbove", &self.split_above),
             ("leaveSplit", &self.leave_split),
-            ("popOutSplit", &self.pop_out_split),
+            ("pictureInPicture", &self.picture_in_picture),
+            ("find", &self.find),
+            ("history", &self.history),
+            ("toggleMute", &self.toggle_mute),
+            ("notes", &self.notes),
+            ("isolatedTab", &self.isolated_tab),
             ("swapSplit", &self.swap_split),
             ("turnSplit", &self.turn_split),
         ]
@@ -182,7 +209,12 @@ impl Default for Shortcuts {
             split_below: "Ctrl+Alt+/".into(),
             split_above: "Ctrl+Alt+Shift+/".into(),
             leave_split: "Ctrl+Alt+Backspace".into(),
-            pop_out_split: "Ctrl+Alt+Shift+Backspace".into(),
+            picture_in_picture: "Ctrl+Alt+P".into(),
+            find: "Ctrl+F".into(),
+            history: "Ctrl+H".into(),
+            toggle_mute: "Ctrl+Alt+M".into(),
+            notes: "Ctrl+Alt+N".into(),
+            isolated_tab: "Ctrl+Shift+N".into(),
             swap_split: "Ctrl+Alt+Enter".into(),
             turn_split: "Ctrl+Alt+Shift+Enter".into(),
         }
@@ -241,6 +273,10 @@ pub struct PrivacyDeclaration {
     pub ask_before_download: IgnoredAny,
     /// Still's window is left out of screenshots, recordings and screen sharing.
     pub hide_from_capture: bool,
+    /// When a service Still relies on is down, another takes over: the fallback search
+    /// engine for an unreachable one, and a second encrypted DNS resolver. Off, Still
+    /// only uses what is configured, and fails instead.
+    pub fallbacks: bool,
 }
 
 /// Permissions a page can ask for: name, menu label, refused by default.
@@ -277,6 +313,7 @@ impl Default for PrivacyDeclaration {
                 .map(|(name, _, _)| (*name).to_owned())
                 .collect(),
             ask_before_download: IgnoredAny,
+            fallbacks: true,
             hide_from_capture: false,
         }
     }
@@ -332,12 +369,16 @@ fn validate(config: &CustomizationConfig) -> Result<(), String> {
         ));
     }
 
-    let search = &config.search_url;
-    if !(search.starts_with("http://") || search.starts_with("https://"))
-        || !search.contains("%s")
-        || search.len() > 512
-    {
-        return Err("searchUrl must be an http(s) address containing %s.".into());
+    for (name, search) in [
+        ("searchUrl", &config.search_url),
+        ("fallbackSearchUrl", &config.fallback_search_url),
+    ] {
+        if !(search.starts_with("http://") || search.starts_with("https://"))
+            || !search.contains("%s")
+            || search.len() > 512
+        {
+            return Err(format!("{name} must be an http(s) address containing %s."));
+        }
     }
 
     if !(1..=12).contains(&config.performance.max_live_tabs) {
@@ -413,6 +454,9 @@ mod tests {
         assert!(validate(&config).is_err());
         config.search_url = "file:///C:/x?q=%s".into();
         assert!(validate(&config).is_err());
+        config.search_url = DEFAULT_SEARCH_URL.into();
+        config.fallback_search_url = "https://example.com/".into();
+        assert!(validate(&config).is_err());
     }
 
     #[test]
@@ -452,6 +496,15 @@ mod tests {
 #[cfg(test)]
 mod older_files {
     use super::*;
+
+    #[test]
+    fn removed_shortcuts_are_ignored() {
+        let source =
+            r#"{"shortcuts":{"popOutSplit":"Ctrl+Alt+Shift+Backspace","newTab":"Ctrl+N"}}"#;
+        let config: CustomizationConfig = serde_json::from_str(source).unwrap();
+        assert_eq!(config.shortcuts.new_tab, "Ctrl+N");
+        assert!(validate(&config).is_ok());
+    }
 
     #[test]
     fn files_without_newer_settings_still_load() {

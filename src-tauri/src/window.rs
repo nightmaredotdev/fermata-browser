@@ -27,6 +27,7 @@ pub const KEEPASS_TIMER: usize = 4;
 pub const UPGRADE_TIMER: usize = 5;
 pub const CLIPBOARD_TIMER: usize = 6;
 pub const DOWNLOAD_TIMER: usize = 7;
+pub const CYCLE_TIMER: usize = 8;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -50,6 +51,19 @@ pub fn hide_from_capture(hide: bool) {
     };
     unsafe {
         let _ = SetWindowDisplayAffinity(hwnd(), affinity);
+    }
+    crate::pip::match_capture();
+    crate::panel::match_capture();
+    crate::notes::match_capture();
+}
+
+/// Gives `window` the main window's capture setting.
+pub fn copy_capture(window: HWND) {
+    unsafe {
+        let mut affinity = 0;
+        if GetWindowDisplayAffinity(hwnd(), &mut affinity).is_ok() {
+            let _ = SetWindowDisplayAffinity(window, WINDOW_DISPLAY_AFFINITY(affinity));
+        }
     }
 }
 
@@ -403,6 +417,7 @@ unsafe extern "system" fn window_proc(
                 UPGRADE_TIMER => crate::privacy::upgrade_timed_out(),
                 CLIPBOARD_TIMER => crate::clipboard::clear(),
                 DOWNLOAD_TIMER => crate::privacy::ask_downloads(),
+                CYCLE_TIMER => browser::cycle_timer(),
                 _ => {}
             }
             return LRESULT(0);
