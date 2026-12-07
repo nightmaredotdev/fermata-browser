@@ -73,11 +73,19 @@ pub struct Shortcuts {
     /// Shows the active tab above the tab to its right, or below the tab to its left.
     pub split_below: String,
     pub split_above: String,
+    /// Takes the active tab out of the split, staying on the split.
+    pub leave_split: String,
+    /// Takes the active tab out of the split and shows it alone.
+    pub pop_out_split: String,
+    /// Swaps the active tab with what shares its line in the split.
+    pub swap_split: String,
+    /// Turns the split the active tab sits in.
+    pub turn_split: String,
 }
 
 impl Shortcuts {
     /// UI action names paired with their configured key combos.
-    pub fn actions(&self) -> [(&'static str, &str); 13] {
+    pub fn actions(&self) -> [(&'static str, &str); 17] {
         [
             ("focusAddress", &self.focus_address),
             ("newTab", &self.new_tab),
@@ -92,6 +100,10 @@ impl Shortcuts {
             ("splitLeft", &self.split_left),
             ("splitBelow", &self.split_below),
             ("splitAbove", &self.split_above),
+            ("leaveSplit", &self.leave_split),
+            ("popOutSplit", &self.pop_out_split),
+            ("swapSplit", &self.swap_split),
+            ("turnSplit", &self.turn_split),
         ]
     }
 }
@@ -132,7 +144,9 @@ pub fn parse_shortcut(shortcut: &str) -> Option<(u32, u8)> {
             continue;
         }
         let key = match part.as_str() {
+            "backspace" => 0x08,
             "tab" => 0x09,
+            "enter" => 0x0D,
             "escape" => 0x1B,
             "," => 0xBC,
             "." => 0xBE,
@@ -167,6 +181,10 @@ impl Default for Shortcuts {
             split_left: "Ctrl+Alt+Shift+\\".into(),
             split_below: "Ctrl+Alt+/".into(),
             split_above: "Ctrl+Alt+Shift+/".into(),
+            leave_split: "Ctrl+Alt+Backspace".into(),
+            pop_out_split: "Ctrl+Alt+Shift+Backspace".into(),
+            swap_split: "Ctrl+Alt+Enter".into(),
+            turn_split: "Ctrl+Alt+Shift+Enter".into(),
         }
     }
 }
