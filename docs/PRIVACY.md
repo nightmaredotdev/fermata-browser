@@ -12,7 +12,10 @@ gone when that process closes.
 - `devtools.json`, only once the developer tools have been used: their settings
   (such as the Welcome tab being off, layout and theme), copied from the session on
   close. Values that could name a site (breakpoints, history, searches, addresses)
-  are never copied.
+  are never copied;
+- `brands.json`: the browser's name and version numbers as sites are told them (see
+  below), read on the first HTTPS page and kept until WebView2 updates. It holds
+  nothing about the user or the sites visited.
 
 Still is a portable exe: it installs nothing and registers nothing with Windows.
 
@@ -64,6 +67,12 @@ abandoned profiles are removed before a later session starts.
   site is not encrypted; that host then stays on HTTP until Still closes. Home-network
   addresses (`localhost`, private IPs, `.local`) and addresses with their own port are
   left alone.
+- Sites are told Still is Microsoft Edge, which it is underneath: WebView2's extra
+  "Microsoft Edge WebView2" brand is left out of the client hints (`Sec-CH-UA`
+  headers and `navigator.userAgentData`, in pages, frames and workers), so Still is
+  one of Edge's many users instead of a rare WebView2 app. Only the first page after
+  a WebView2 update still carries it, while the brand list is read. Nothing else
+  about the browser is disguised (see Limits).
 - Tracking parameters (`utm_*`, `fbclid`, `gclid`, `msclkid` and similar) are removed
   from a page's address before it loads, so neither the site nor its scripts see them.
 - No link-click pings (`<a ping>`), and no preloading or pre-resolving of pages that
@@ -124,6 +133,13 @@ every advertisement and tracker is blocked. Network providers, DNS services,
 visited sites, the operating-system web runtime, and the configured search engine
 (a local SearXNG instance by default, plus the engines it queries) retain their own
 visibility and policies.
+
+Fingerprinting is not faked: a browser that reports false values (screen, fonts,
+graphics, time zone) is rarer, not harder to recognise, and breaks sites. Test sites
+such as EFF's Cover Your Tracks will call Still's fingerprint (nearly) unique, as
+they do for almost every ordinary browser; its graphics-card values give the most
+away. The same test reports "partial" tracker blocking: its own test-tracker domains
+are not on Still's compact block list, so they load.
 
 Third-party cookie blocking is Chromium's own; third-party storage is already
 partitioned per site by WebView2. It is not a claim that every future storage

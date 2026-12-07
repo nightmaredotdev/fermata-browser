@@ -12,11 +12,12 @@ use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-    GetCookiesCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
-    StateChangedEventHandler, WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    ContentLoadingEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
+    ExecuteScriptCompletedHandler, GetCookiesCompletedHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 
@@ -360,6 +361,171 @@ fn sweep(core: &ICoreWebView2) {
     }
 }
 
+/// What sites are told the browser is. WebView2 adds its own brand ("Microsoft Edge
+/// WebView2") to the client hints that every request and `navigator.userAgentData`
+/// carry, which marks Still as an app embedding WebView2: a far smaller crowd than
+/// Edge. The real brand list is repeated without that brand, so pages and their frames
+/// see plain Edge; nothing else about the browser changes. The list can only be read
+/// on a secure page, so it is read on the first HTTPS page and kept in `brands.json`
+/// (version numbers only) for the next sessions, until WebView2 updates.
+enum Brands {
+    /// `brands.json` not looked at yet.
+    Unchecked,
+    /// To be read on the next HTTPS page.
+    Unread,
+    Reading,
+    /// `Emulation.setUserAgentOverride` parameters.
+    Read(Rc<str>),
+}
+
+thread_local! {
+    static BRANDS: RefCell<Brands> = const { RefCell::new(Brands::Unchecked) };
+}
+
+const BRANDS_FILE: &str = "brands.json";
+const BRANDS_PROBE: &str = r#"{"expression":"navigator.userAgentData.getHighEntropyValues(['architecture','bitness','fullVersionList','model','platformVersion','wow64']).then(v=>JSON.stringify({...v,userAgent:navigator.userAgent}))","awaitPromise":true,"returnByValue":true}"#;
+
+/// The override that repeats the browser's real client hints minus WebView2's brand.
+fn edge_override(probe: &str) -> Option<String> {
+    let outer: serde_json::Value = serde_json::from_str(probe).ok()?;
+    let real: serde_json::Value = serde_json::from_str(outer["result"]["value"].as_str()?).ok()?;
+    let edge = |list: &serde_json::Value| -> Option<Vec<serde_json::Value>> {
+        Some(
+            list.as_array()?
+                .iter()
+                .filter(|brand| !brand["brand"].as_str().unwrap_or("").contains("WebView2"))
+                .cloned()
+                .collect(),
+        )
+    };
+    let metadata = serde_json::json!({
+        "brands": edge(&real["brands"])?,
+        "fullVersionList": edge(&real["fullVersionList"])?,
+        "platform": real["platform"].as_str()?,
+        "platformVersion": real["platformVersion"].as_str()?,
+        "architecture": real["architecture"].as_str()?,
+        "model": real["model"].as_str()?,
+        "mobile": real["mobile"].as_bool()?,
+        "bitness": real["bitness"].as_str()?,
+        "wow64": real["wow64"].as_bool()?,
+    });
+    let user_agent = real["userAgent"].as_str()?;
+    Some(serde_json::json!({ "userAgent": user_agent, "userAgentMetadata": metadata }).to_string())
+}
+
+fn webview2_version(core: &ICoreWebView2) -> Option<String> {
+    let environment = unsafe { core.cast::<ICoreWebView2_2>().ok()?.Environment().ok()? };
+    read_text(|raw| unsafe { environment.BrowserVersionString(raw) })
+}
+
+/// The saved override, if it was read with this WebView2 version.
+fn saved_brands(core: &ICoreWebView2) -> Option<Rc<str>> {
+    let path = state::with(|browser| browser.config_dir.join(BRANDS_FILE))?;
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let params = saved["override"].as_str()?;
+    (saved["version"].as_str()? == webview2_version(core)?
+        && serde_json::from_str::<serde_json::Value>(params).is_ok())
+    .then(|| params.into())
+}
+
+/// Tells sites a view is plain Edge, once the brand list is known (see `Brands`).
+fn as_edge(core: &ICoreWebView2) {
+    let params = BRANDS.with(|brands| {
+        let mut brands = brands.borrow_mut();
+        if matches!(*brands, Brands::Unchecked) {
+            *brands = saved_brands(core).map_or(Brands::Unread, Brands::Read);
+        }
+        match &*brands {
+            Brands::Read(params) => Some(params.clone()),
+            _ => None,
+        }
+    });
+    if let Some(params) = params {
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = core.CallDevToolsProtocolMethod(
+                &HSTRING::from("Emulation.setUserAgentOverride"),
+                &HSTRING::from(&*params),
+                &done,
+            );
+        }
+    }
+}
+
+/// Reads the brand list on a loaded HTTPS page if it is not known yet, then applies it
+/// to every live tab and saves it.
+fn read_brands(core: &ICoreWebView2) {
+    if source(core).is_none_or(|url| url.scheme() != "https") {
+        return;
+    }
+    let unread = BRANDS.with(|brands| {
+        let mut brands = brands.borrow_mut();
+        let unread = matches!(*brands, Brands::Unread);
+        if unread {
+            *brands = Brands::Reading;
+        }
+        unread
+    });
+    if !unread {
+        return;
+    }
+    let version = webview2_version(core);
+    let done =
+        CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, probe| {
+            let params = result.ok().and_then(|()| edge_override(&probe));
+            let Some(params) = params else {
+                BRANDS.with(|brands| *brands.borrow_mut() = Brands::Unread);
+                return Ok(());
+            };
+            if let Some((dir, version)) =
+                state::with(|browser| browser.config_dir.clone()).zip(version)
+            {
+                let saved = serde_json::json!({ "version": version, "override": params });
+                let _ = fs::write(dir.join(BRANDS_FILE), saved.to_string());
+            }
+            BRANDS.with(|brands| *brands.borrow_mut() = Brands::Read(params.into()));
+            let views = state::with(|browser| {
+                browser
+                    .tabs
+                    .iter()
+                    .filter_map(state::Tab::live_view)
+                    .collect::<Vec<_>>()
+            });
+            for view in views.unwrap_or_default() {
+                as_edge(&view.core);
+            }
+            Ok(())
+        }));
+    let started = unsafe {
+        core.CallDevToolsProtocolMethod(
+            &HSTRING::from("Runtime.evaluate"),
+            &HSTRING::from(BRANDS_PROBE),
+            &done,
+        )
+    };
+    if started.is_err() {
+        BRANDS.with(|brands| *brands.borrow_mut() = Brands::Unread);
+    }
+}
+
+/// The page colour scheme sites are told (`prefers-color-scheme`). Only sites with
+/// their own light and dark designs change; others look as their authors made them.
+pub fn set_color_scheme(core: &ICoreWebView2, theme: &str) {
+    let scheme = match theme {
+        "dark" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+        "light" => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+    };
+    unsafe {
+        if let Ok(profile) = core
+            .cast::<ICoreWebView2_13>()
+            .and_then(|core| core.Profile())
+        {
+            let _ = profile.SetPreferredColorScheme(scheme);
+        }
+    }
+}
+
 /// Runs a script in a page without waiting for its result.
 pub fn run_script(core: &ICoreWebView2, script: &str) {
     let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
@@ -389,6 +555,10 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
             let _ = controller2.SetDefaultBackgroundColor(background);
         }
+
+        as_edge(core);
+        let theme = state::with(|browser| browser.config.appearance.theme.clone());
+        set_color_scheme(core, theme.as_deref().unwrap_or("system"));
 
         let settings = core.Settings()?;
         let settings4: ICoreWebView2Settings4 = settings.cast()?;
@@ -462,6 +632,9 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                     let forget = state::with(|browser| browser.config.privacy.forget_closed_sites);
                     if success.as_bool() && forget.unwrap_or(false) {
                         forget_unopened_sites(Some(&sender));
+                    }
+                    if success.as_bool() {
+                        read_brands(&sender);
                     }
                 }
                 browser::page_finished(tab);
@@ -723,5 +896,37 @@ pub fn apply_optional_protections(core: &ICoreWebView2, ad_tracker_blocking: boo
     })();
     if let Err(error) = result {
         eprintln!("Still could not update tracking prevention: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sites_see_edge_without_the_webview2_brand() {
+        let real = serde_json::json!({
+            "brands": [{"brand": "Microsoft Edge", "version": "158"}, {"brand": "Chromium", "version": "158"},
+                {"brand": "Not.A/Brand", "version": "24"}, {"brand": "Microsoft Edge WebView2", "version": "158"}],
+            "fullVersionList": [{"brand": "Microsoft Edge", "version": "158.0.4370.61"},
+                {"brand": "Microsoft Edge WebView2", "version": "158.0.4370.61"}],
+            "platform": "Windows", "platformVersion": "10.0.0", "architecture": "x86", "model": "",
+            "mobile": false, "bitness": "64", "wow64": false, "userAgent": "Mozilla/5.0 Edg/158.0.0.0",
+        });
+        let probe =
+            serde_json::json!({ "result": { "type": "string", "value": real.to_string() } });
+        let params: serde_json::Value =
+            serde_json::from_str(&edge_override(&probe.to_string()).unwrap()).unwrap();
+        let text = params.to_string();
+        assert!(!text.contains("WebView2") && text.contains("Not.A/Brand"));
+        assert_eq!(params["userAgent"], "Mozilla/5.0 Edg/158.0.0.0");
+        assert_eq!(
+            params["userAgentMetadata"]["fullVersionList"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(edge_override(r#"{"result":{"type":"undefined"}}"#).is_none());
     }
 }

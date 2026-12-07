@@ -996,6 +996,7 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
             );
         }
         privacy::run_script(&view.core, &style);
+        privacy::set_color_scheme(&view.core, &saved.appearance.theme);
         if javascript_changed && !restart {
             unsafe {
                 if let Ok(settings) = view.core.Settings() {
@@ -1049,12 +1050,10 @@ pub fn shutdown() {
     engine::shutdown(Box::new(window::destroy));
 }
 
+/// Reduced motion for pages. The colour scheme is not forced on pages: sites are only
+/// told the preferred one (see `privacy::set_color_scheme`), since forcing it turned the
+/// default text white on sites that paint their own light background.
 pub fn webpage_style_script(config: &CustomizationConfig) -> String {
-    let color_scheme = match config.appearance.theme.as_str() {
-        "dark" => "dark",
-        "light" => "light",
-        _ => "light dark",
-    };
     let reduce_motion = if config.webpage.reduce_motion {
         "style.textContent='*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}';"
     } else {
@@ -1063,7 +1062,6 @@ pub fn webpage_style_script(config: &CustomizationConfig) -> String {
     format!(
         r#"(() => {{
   const root = document.documentElement;
-  root.style.colorScheme = '{color_scheme}';
   let style = document.getElementById('__still_safe_page_style');
   if (!style) {{ style = document.createElement('style'); style.id = '__still_safe_page_style'; root.append(style); }}
   {reduce_motion}
@@ -1313,7 +1311,7 @@ mod tests {
     #[test]
     fn page_style_has_no_home_page_handling() {
         let script = webpage_style_script(&CustomizationConfig::default());
-        assert!(script.contains("colorScheme = 'dark'"));
+        assert!(!script.contains("colorScheme"));
         assert!(!script.contains("home.html"));
     }
 }
