@@ -40,6 +40,18 @@ pub struct Tab {
     pub shown: bool,
     /// The page zoom, 1.0 for 100%; reapplied when a sleeping tab wakes.
     pub zoom: f64,
+    /// The page is playing sound.
+    pub audible: bool,
+    /// Muted by the user; reapplied when a sleeping tab wakes.
+    pub muted: bool,
+    /// When the page last stopped playing sound: a background tab gets the full time
+    /// before sleeping, so a pause between songs does not end the music.
+    pub heard: Option<Instant>,
+    /// Its media was paused from the tab's sound mark; clicking the mark plays it again.
+    pub paused: bool,
+    /// An isolated tab's cookie jar: its own, kept only in memory and thrown away when
+    /// the last tab using it closes. Tabs it opens share it.
+    pub jar: Option<u64>,
 }
 
 impl Tab {
@@ -56,6 +68,11 @@ impl Tab {
             view: ViewState::None,
             shown: false,
             zoom: 1.0,
+            audible: false,
+            muted: false,
+            heard: None,
+            paused: false,
+            jar: None,
         }
     }
 
@@ -85,6 +102,10 @@ impl Tab {
             zoom_percent: (self.zoom * 100.0).round() as u32,
             paired: false,
             grouped: false,
+            audible: self.audible && self.has_view(),
+            muted: self.muted,
+            isolated: self.jar.is_some(),
+            paused: self.paused && self.has_view(),
         }
     }
 }
@@ -103,6 +124,10 @@ pub struct TabDto {
     pub paired: bool,
     /// Part of the split, on screen or not.
     pub grouped: bool,
+    pub audible: bool,
+    pub muted: bool,
+    pub isolated: bool,
+    pub paused: bool,
 }
 
 pub struct Browser {
@@ -115,11 +140,17 @@ pub struct Browser {
     pub shortcut_keys: Vec<(&'static str, (u32, u8))>,
     /// Addresses of recently closed tabs, newest last, kept only in memory.
     pub closed: Vec<String>,
+    /// Pages visited since Still started (address, title), newest last, each address
+    /// once. Kept only in memory, so closing Still forgets them.
+    pub history: Vec<(String, String)>,
     /// The tab showing a fullscreen element.
     pub fullscreen: Option<u64>,
     /// Tabs sharing the page area; shown while one of them is active, and counted as
     /// one tab towards the live-tab limit. Always at least two tabs when set.
     pub split: Option<Pane>,
+    /// The tab shown in the picture-in-picture window: never the active tab and never
+    /// part of the split.
+    pub pip: Option<u64>,
     pub closing: bool,
 }
 
@@ -139,8 +170,10 @@ impl Browser {
             config: CustomizationConfig::default(),
             shortcut_keys: Vec::new(),
             closed: Vec::new(),
+            history: Vec::new(),
             fullscreen: None,
             split: None,
+            pip: None,
             closing: false,
         };
         browser.set_config(config);
@@ -169,8 +202,10 @@ impl Browser {
     /// What the toolbar shows of every tab.
     pub fn tab_dtos(&self) -> Vec<TabDto> {
         let split = self.shown_split();
+        // The tab in the picture-in-picture window has left the strip.
         self.tabs
             .iter()
+            .filter(|tab| self.pip != Some(tab.id))
             .map(|tab| {
                 let mut dto = tab.dto();
                 dto.paired = !tab.active && split.is_some_and(|split| split.has(tab.id));

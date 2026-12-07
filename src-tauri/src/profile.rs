@@ -20,6 +20,10 @@ use std::{
 const DEVTOOLS_FILE: &str = "devtools.json";
 /// Quad9: a non-profit resolver that keeps no IP addresses.
 const DNS_TEMPLATE: &str = "https://dns.quad9.net/dns-query";
+/// With fallbacks on, Mullvad's resolver (no logs, no filtering) is tried when Quad9
+/// cannot be reached. Both are encrypted; nothing falls back to plain DNS.
+const DNS_TEMPLATES_WITH_FALLBACK: &str =
+    "https://dns.quad9.net/dns-query https://dns.mullvad.net/dns-query";
 /// DevTools settings are short; longer values are caches or lists of what was looked at.
 const MAX_VALUE: usize = 2048;
 const DROPPED_NAMES: &[&str] = &[
@@ -80,7 +84,9 @@ pub fn prepare(config: &CustomizationConfig, config_dir: &Path, session_dir: &Pa
 
     let state_path = session_dir.join(r"EBWebView\Local State");
     let mut state = read(&state_path).unwrap_or_else(|| json!({}));
-    let (mode, templates) = if config.privacy.encrypted_dns {
+    let (mode, templates) = if config.privacy.encrypted_dns && config.privacy.fallbacks {
+        ("secure", DNS_TEMPLATES_WITH_FALLBACK)
+    } else if config.privacy.encrypted_dns {
         ("secure", DNS_TEMPLATE)
     } else {
         ("off", "")
@@ -214,6 +220,18 @@ mod tests {
             preferences["webrtc"]["ip_handling_policy"],
             "default_public_interface_only"
         );
+        assert_eq!(state["dns_over_https"]["mode"], "secure");
+        assert_eq!(
+            state["dns_over_https"]["templates"],
+            DNS_TEMPLATES_WITH_FALLBACK
+        );
+
+        // Without fallbacks, only Quad9.
+        let mut config = CustomizationConfig::default();
+        config.privacy.fallbacks = false;
+        prepare(&config, &session, &session);
+        let state = read(&session.join(r"EBWebView\Local State")).unwrap();
+        let _ = fs::remove_dir_all(&session);
         assert_eq!(state["dns_over_https"]["mode"], "secure");
         assert_eq!(state["dns_over_https"]["templates"], DNS_TEMPLATE);
     }

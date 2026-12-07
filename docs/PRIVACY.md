@@ -60,8 +60,10 @@ abandoned profiles are removed before a later session starts.
   page's servers (and the DNS resolver below).
 - DNS lookups are encrypted and go to Quad9 (`dns.quad9.net`, a non-profit that keeps
   no IP addresses) instead of the network's resolver, so the network provider does
-  not see which sites are looked up. There is no fallback to unencrypted DNS. A
-  setting; on by default. With it, connections also hide the site's name where the
+  not see which sites are looked up. There is no fallback to unencrypted DNS. With
+  "Fall back when a service is down" (on by default), Mullvad's encrypted resolver
+  (`dns.mullvad.net`, no logs) takes over when Quad9 cannot be reached; off, only
+  Quad9 is used. A setting; on by default. With it, connections also hide the site's name where the
   site supports it (Encrypted Client Hello), so the provider does not see it there
   either; measured on Cloudflare and tls-ech.dev.
 - HTTPS first: a plain-HTTP address is loaded over HTTPS. If that fails, or the page
@@ -100,6 +102,9 @@ abandoned profiles are removed before a later session starts.
   ad/tracker blocking switch.
 - JavaScript can be switched off in the settings menu; pages then load without
   running their scripts.
+- An isolated tab (`Ctrl+Shift+N`) uses an in-private engine profile of its own: its
+  cookies and storage are kept only in memory, are not shared with other tabs, and
+  are gone when its last tab closes. Its pages are not added to the session history.
 - With "WebRTC through the main route only" (a setting, on by default) calls and
   live video use only the network route Windows uses, so with a VPN on they cannot
   reveal the real IP address through another one. Without camera or microphone

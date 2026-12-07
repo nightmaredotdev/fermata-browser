@@ -15,9 +15,10 @@ use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
     ContentLoadingEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
     ExecuteScriptCompletedHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
-    StateChangedEventHandler, WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
     ZoomFactorChangedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HSTRING, PWSTR};
@@ -460,6 +461,296 @@ fn clear_unopened_storage(core: &ICoreWebView2) {
     }
 }
 
+/// Calls `function` with a page's media players as `this`, including players kept out of
+/// the document (as many music sites do). It goes through the engine's protocol rather
+/// than a page script, so the page is not marked. The players in the document and those
+/// found last time are used at once; only when `found` says that reached nothing
+/// playing are they looked for again (a walk through the page's memory, which can take
+/// seconds on a big page). `then` gets the reply.
+fn on_media(
+    core: &ICoreWebView2,
+    tab: u64,
+    function: &'static str,
+    extra: serde_json::Value,
+    group: &'static str,
+    found: fn(&serde_json::Value) -> bool,
+    then: impl FnOnce(Option<serde_json::Value>) + 'static,
+) {
+    let known = MEDIA_LISTS.with(|lists| {
+        lists
+            .borrow()
+            .iter()
+            .find(|(id, _)| *id == tab)
+            .map(|(_, list)| list.clone())
+    });
+    let reached = move |reply: &Option<serde_json::Value>| {
+        reply.as_ref().is_some_and(|reply| {
+            reply.get("exceptionDetails").is_none() && reply.get("result").is_some() && found(reply)
+        })
+    };
+    let again = extra.clone();
+    let fallback = move |core: &ICoreWebView2, reply: Option<serde_json::Value>| {
+        if reached(&reply) {
+            then(reply);
+        } else {
+            call_found_media(core, tab, function, again, group, then);
+        }
+    };
+    match known {
+        // The players found last time, with those in the document now.
+        Some(list) => {
+            let wrapped = format!(
+                "function(...args){{const list=[...new Set([...this,...document.querySelectorAll('audio,video')])];return ({function}).apply(list,args)}}"
+            );
+            let call = media_call(&list, &wrapped, &extra, group);
+            devtools(core, "Runtime.callFunctionOn", call, fallback);
+        }
+        // Only the players in the document.
+        None => {
+            let args = extra["arguments"]
+                .as_array()
+                .map(|args| {
+                    args.iter()
+                        .map(|arg| arg["value"].to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            let mut call = serde_json::json!({
+                "expression": format!("({function}).apply([...document.querySelectorAll('audio,video')],[{args}])"),
+                "objectGroup": group,
+            });
+            if let Some(by_value) = extra.get("returnByValue") {
+                call["returnByValue"] = by_value.clone();
+            }
+            devtools(core, "Runtime.evaluate", call, fallback);
+        }
+    }
+}
+
+/// Looks for the page's players again, then calls `function` with them.
+fn call_found_media(
+    core: &ICoreWebView2,
+    tab: u64,
+    function: &'static str,
+    extra: serde_json::Value,
+    group: &'static str,
+    then: impl FnOnce(Option<serde_json::Value>) + 'static,
+) {
+    find_media(core, tab, move |core, list| {
+        let Some(list) = list else {
+            return then(None);
+        };
+        let call = media_call(&list, function, &extra, group);
+        devtools(core, "Runtime.callFunctionOn", call, move |_, reply| {
+            then(reply)
+        });
+    });
+}
+
+fn media_call(
+    list: &str,
+    function: &str,
+    extra: &serde_json::Value,
+    group: &str,
+) -> serde_json::Value {
+    let mut call = serde_json::json!({
+        "objectId": list,
+        "functionDeclaration": function,
+        "objectGroup": group,
+    });
+    if let (Some(call), Some(extra)) = (call.as_object_mut(), extra.as_object()) {
+        call.extend(extra.clone());
+    }
+    call
+}
+
+/// Finds every media player in a page and keeps the engine's handle on them for the
+/// tab's next commands.
+fn find_media(
+    core: &ICoreWebView2,
+    tab: u64,
+    then: impl FnOnce(&ICoreWebView2, Option<String>) + 'static,
+) {
+    let prototype = serde_json::json!({
+        "expression": "HTMLMediaElement.prototype",
+        "objectGroup": "still-query",
+    });
+    devtools(core, "Runtime.evaluate", prototype, move |core, reply| {
+        let Some(prototype) = reply
+            .as_ref()
+            .and_then(|reply| reply["result"]["objectId"].as_str())
+        else {
+            return then(core, None);
+        };
+        let release = serde_json::json!({ "objectGroup": "still-media" });
+        devtools(core, "Runtime.releaseObjectGroup", release, |_, _| {});
+        let query = serde_json::json!({
+            "prototypeObjectId": prototype,
+            "objectGroup": "still-media",
+        });
+        devtools(core, "Runtime.queryObjects", query, move |core, reply| {
+            let list = reply
+                .as_ref()
+                .and_then(|reply| reply["objects"]["objectId"].as_str())
+                .map(str::to_owned);
+            MEDIA_LISTS.with(|lists| {
+                let mut lists = lists.borrow_mut();
+                lists.retain(|(id, _)| *id != tab);
+                if let Some(list) = &list {
+                    lists.push((tab, list.clone()));
+                }
+            });
+            let release = serde_json::json!({ "objectGroup": "still-query" });
+            devtools(core, "Runtime.releaseObjectGroup", release, |_, _| {});
+            then(core, list);
+        });
+    });
+}
+
+/// Looks for a page's players as soon as it starts playing, so the first click on its
+/// sound controls answers at once. Only needed when what plays is not in the document
+/// (players there are reached directly); the walk through memory is skipped otherwise,
+/// as on a heavy page it costs seconds of work.
+pub fn prime_media(core: &ICoreWebView2, tab: u64) {
+    let check = serde_json::json!({
+        "expression": "[...document.querySelectorAll('audio,video')].some((media)=>!media.paused)",
+        "returnByValue": true,
+    });
+    devtools(core, "Runtime.evaluate", check, move |core, reply| {
+        let in_document = reply
+            .as_ref()
+            .and_then(|reply| reply["result"]["value"].as_bool())
+            .unwrap_or(false);
+        if !in_document {
+            find_media(core, tab, |_, _| {});
+        }
+    });
+}
+
+/// Forgets a closed tab's players.
+pub fn forget_media(tab: u64) {
+    MEDIA_LISTS.with(|lists| lists.borrow_mut().retain(|(id, _)| *id != tab));
+    PAUSED_MEDIA.with(|map| map.borrow_mut().retain(|(id, _)| *id != tab));
+}
+
+/// Pauses whatever plays in a page. What was paused is held for `resume_media`.
+pub fn pause_media(core: &ICoreWebView2, tab: u64) {
+    const PAUSE: &str = "function(){const paused=[];for(const media of this){try{if(!media.paused){media.pause();paused.push(media)}}catch(e){}}return paused}";
+    let paused_some =
+        |reply: &serde_json::Value| reply["result"]["description"].as_str() != Some("Array(0)");
+    let extra = serde_json::json!({});
+    on_media(
+        core,
+        tab,
+        PAUSE,
+        extra,
+        "still-paused",
+        paused_some,
+        move |reply| {
+            if let Some(paused) = reply
+                .as_ref()
+                .and_then(|reply| reply["result"]["objectId"].as_str())
+            {
+                PAUSED_MEDIA.with(|map| {
+                    let mut map = map.borrow_mut();
+                    map.retain(|(id, _)| *id != tab);
+                    map.push((tab, paused.to_owned()));
+                });
+            }
+        },
+    );
+}
+
+/// Changes a page's sound: by `step` (of 1.0), or to `to` if given, on the players that
+/// are playing, or all of them if none is. It stops at 10%, so the tab keeps its sound
+/// mark (muting silences it); a step of 0 only reads the volume. With `audible`, finding
+/// nothing playing means the players are looked for again. `done` gets the new volume
+/// in percent.
+pub fn change_volume(
+    core: &ICoreWebView2,
+    tab: u64,
+    step: f64,
+    to: Option<f64>,
+    audible: bool,
+    done: impl FnOnce(u32) + 'static,
+) {
+    const VOLUME: &str = "function(step,to,audible){const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const playing=all.filter((media)=>!media.paused);if(!all.length||(audible&&!playing.length))return null;let volume=null;for(const media of playing.length?playing:all){const next=to===null?Math.max(Math.min(media.volume,0.1),media.volume+step):Math.max(0.1,to);if(next!==media.volume)media.volume=Math.round(Math.min(1,next)*100)/100;if(volume===null)volume=media.volume}return volume}";
+    let extra = serde_json::json!({
+        "arguments": [{ "value": step }, { "value": to }, { "value": audible }],
+        "returnByValue": true,
+    });
+    let reached = |reply: &serde_json::Value| !reply["result"]["value"].is_null();
+    on_media(
+        core,
+        tab,
+        VOLUME,
+        extra,
+        "still-query",
+        reached,
+        move |reply| {
+            if let Some(volume) = reply
+                .as_ref()
+                .and_then(|reply| reply["result"]["value"].as_f64())
+            {
+                done((volume * 100.0).round() as u32);
+            }
+        },
+    );
+}
+
+/// Plays again what `pause_media` paused in this tab.
+pub fn resume_media(core: &ICoreWebView2, tab: u64) {
+    const PLAY: &str =
+        "function(){for(const media of this){try{media.play().catch(()=>{})}catch(e){}}}";
+    let paused = PAUSED_MEDIA.with(|map| {
+        let mut map = map.borrow_mut();
+        let index = map.iter().position(|(id, _)| *id == tab)?;
+        Some(map.remove(index).1)
+    });
+    let Some(paused) = paused else {
+        return;
+    };
+    let call = serde_json::json!({ "objectId": paused, "functionDeclaration": PLAY });
+    devtools(core, "Runtime.callFunctionOn", call, |core, _| {
+        let release = serde_json::json!({ "objectGroup": "still-paused" });
+        devtools(core, "Runtime.releaseObjectGroup", release, |_, _| {});
+    });
+}
+
+/// Calls an engine protocol method, then `then` with the reply (`None` on failure).
+fn devtools(
+    core: &ICoreWebView2,
+    method: &str,
+    params: serde_json::Value,
+    then: impl FnOnce(&ICoreWebView2, Option<serde_json::Value>) + 'static,
+) {
+    let next = core.clone();
+    let mut then = Some(then);
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
+        let reply = result.ok().and_then(|()| serde_json::from_str(&json).ok());
+        if let Some(then) = then.take() {
+            then(&next, reply);
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = core.CallDevToolsProtocolMethod(
+            &HSTRING::from(method),
+            &HSTRING::from(params.to_string()),
+            &done,
+        );
+    }
+}
+
+thread_local! {
+    /// What was paused from each tab's sound mark: the tab and the engine's handle on
+    /// the paused players.
+    static PAUSED_MEDIA: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) };
+    /// Each tab's media players, as last found: the engine's handle on them.
+    static MEDIA_LISTS: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Deletes the cookies of every site that is not open in a tab (awake or asleep):
 /// sites whose last tab closed, and sites a page only passed through, such as a
 /// tracker that redirects to the real page to set its own cookie on the way. Runs
@@ -692,47 +983,51 @@ thread_local! {
 
 /// Files that run code when opened: programs, scripts, installers, shortcuts and disk
 /// images (which can hold programs).
-const RUNNABLE: &[&str] = &[
-    "appinstaller",
-    "application",
-    "appref-ms",
-    "appx",
-    "appxbundle",
-    "bat",
-    "cmd",
-    "com",
-    "cpl",
-    "exe",
-    "hta",
-    "img",
-    "iso",
-    "jar",
-    "js",
-    "jse",
-    "lnk",
-    "msi",
-    "msix",
-    "msixbundle",
-    "msp",
-    "pif",
-    "ps1",
-    "psm1",
-    "reg",
-    "scr",
-    "url",
-    "vbe",
-    "vbs",
-    "vhd",
-    "vhdx",
-    "wsf",
-    "wsh",
-];
+const RUNNABLE: &str = concat!(
+    "appinstaller\n",
+    "application\n",
+    "appref-ms\n",
+    "appx\n",
+    "appxbundle\n",
+    "bat\n",
+    "cmd\n",
+    "com\n",
+    "cpl\n",
+    "exe\n",
+    "hta\n",
+    "img\n",
+    "iso\n",
+    "jar\n",
+    "js\n",
+    "jse\n",
+    "lnk\n",
+    "msi\n",
+    "msix\n",
+    "msixbundle\n",
+    "msp\n",
+    "pif\n",
+    "ps1\n",
+    "psm1\n",
+    "reg\n",
+    "scr\n",
+    "url\n",
+    "vbe\n",
+    "vbs\n",
+    "vhd\n",
+    "vhdx\n",
+    "wsf\n",
+    "wsh\n",
+);
 
 fn is_runnable(name: &str) -> bool {
     Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| RUNNABLE.contains(&extension.to_ascii_lowercase().as_str()))
+        .is_some_and(|extension| {
+            RUNNABLE
+                .lines()
+                .any(|runnable| runnable.eq_ignore_ascii_case(extension))
+        })
 }
 
 fn download_name(args: &ICoreWebView2DownloadStartingEventArgs) -> String {
@@ -888,8 +1183,13 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         settings4.SetAreDevToolsEnabled(false)?;
         settings4.SetAreHostObjectsAllowed(false)?;
         settings4.SetIsWebMessageEnabled(false)?;
-        let javascript = state::with(|browser| browser.config.webpage.javascript).unwrap_or(true);
+        let (javascript, context_menu) = state::with(|browser| {
+            let webpage = &browser.config.webpage;
+            (webpage.javascript, webpage.context_menu)
+        })
+        .unwrap_or((true, true));
         settings.SetIsScriptEnabled(javascript)?;
+        settings.SetAreDefaultContextMenusEnabled(context_menu)?;
 
         let core13: ICoreWebView2_13 = core.cast()?;
         let profile6: ICoreWebView2Profile6 = core13.Profile()?.cast()?;
@@ -965,6 +1265,24 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                     let forget = state::with(|browser| browser.config.privacy.forget_closed_sites);
                     if success.as_bool() && forget.unwrap_or(false) {
                         forget_unopened_sites(Some(&sender));
+                    }
+                    if !success.as_bool() {
+                        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                        args.WebErrorStatus(&mut status)?;
+                        let unreachable = [
+                            COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+                            COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
+                            COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE,
+                            COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
+                            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+                            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
+                            COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED,
+                        ];
+                        if unreachable.contains(&status) {
+                            if let Some(url) = source(&sender) {
+                                browser::page_unreachable(tab, url.as_str());
+                            }
+                        }
                     }
                     if success.as_bool() {
                         read_brands(&sender);
@@ -1044,7 +1362,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 args.VirtualKey(&mut key)?;
                 if let Some(action) = forwarded_shortcut(key) {
                     args.SetHandled(true)?;
-                    browser::shortcut(action);
+                    browser::shortcut(action, Some(tab));
                 } else if let (true, Some(sender)) = (is_zoom_reset(key), sender) {
                     args.SetHandled(true)?;
                     sender.SetZoomFactor(1.0)?;
@@ -1078,6 +1396,21 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
             &mut token,
         )?;
 
+        // The tab shows when its page plays sound, so it can be muted.
+        if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
+            core8.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _| {
+                    if let Some(sender) = sender.and_then(|s| s.cast::<ICoreWebView2_8>().ok()) {
+                        let mut playing = BOOL::default();
+                        sender.IsDocumentPlayingAudio(&mut playing)?;
+                        browser::audio_changed(tab, playing.as_bool());
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+
         // A popup the user opened with a size or position (sign-in, payment) becomes an
         // active tab still connected to its opener. Any other new window request becomes
         // a sleeping tab.
@@ -1102,7 +1435,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 if user_initiated.as_bool() && sized && web {
                     browser::open_popup(tab, url, args.clone(), args.GetDeferral()?);
                 } else {
-                    browser::queue_sleeping_tab(url);
+                    browser::queue_sleeping_tab(url, Some(tab));
                 }
                 Ok(())
             })),

@@ -99,7 +99,9 @@ minute, the least recently used views above `maxLiveTabs`, and an inactive view 
 Windows reports high memory pressure. Reactivation creates a fresh view at the
 recorded URL; page state is not restored. The default `maxLiveTabs: 1` keeps only
 the selected page resident. The tabs of a split (up to four) count as one: while any
-is active all stay live, and off screen they sleep together.
+is active all stay live, and off screen they sleep together. A tab in the
+picture-in-picture window (`pip.rs`) stays live, does not count, and its view is
+moved between the two windows with `SetParentWindow`, so the page never reloads.
 
 ## Building
 

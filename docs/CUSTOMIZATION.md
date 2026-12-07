@@ -31,9 +31,19 @@ instance:
 "searchUrl": "http://localhost:8080/search?q=%s"
 ```
 
-There is deliberately no fallback: if SearXNG is not running, a search shows an
-error page instead of silently sending the query elsewhere. Any http(s) template
-with `%s` works, e.g. DuckDuckGo Lite: `https://lite.duckduckgo.com/lite/?q=%s`.
+If the engine cannot be reached (SearXNG not running, for one), the search opens on
+the fallback engine in `fallbackSearchUrl` instead, with a short note saying so, and
+searches go there for five minutes before the configured engine is tried again. The
+default fallback is DuckDuckGo's page without scripts:
+
+```json
+"fallbackSearchUrl": "https://html.duckduckgo.com/html/?q=%s"
+```
+
+To never send a query anywhere else, turn off "Fall back when a service is down" in
+the settings menu: an unreachable engine then shows an error page. Any http(s)
+template with `%s` works for either, e.g. DuckDuckGo Lite:
+`https://lite.duckduckgo.com/lite/?q=%s`.
 
 ### Running SearXNG (WSL + Docker Engine)
 

@@ -22,12 +22,16 @@ times the CPU while scrolling or playing video.
 
 ## Defaults
 
-- One live content tab (`maxLiveTabs: 1`); a split (up to four pages) counts as one.
+- One live content tab (`maxLiveTabs: 1`); a split (up to four pages) counts as one,
+  and a picture-in-picture page does not count.
 - Unload inactive tabs after 60 seconds.
 - Unload an inactive tab when Windows reports at least 85% memory load or 1 GB or
   less available memory.
 - Pause background media and CSS animations before hiding a page that stays live.
-  A page over the live-tab limit is closed directly instead.
+  A page over the live-tab limit is closed directly instead. The exceptions stay
+  awake: a page playing sound (unmuted) keeps playing, until a minute after it stops,
+  and an isolated tab, whose in-memory cookie jar sleeping would empty, costs its
+  page's RAM until closed.
 - The WebView2 engine stops three seconds after the last view closes, so an empty
   tab or a window full of sleeping tabs costs about 2 MB.
 - Timers exist only while there is work: the sleep timer while a live background
