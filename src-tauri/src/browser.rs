@@ -528,12 +528,18 @@ fn close_tab(id: u64, remember: bool) {
                 .unwrap_or_else(|| index.saturating_sub(1).min(browser.tabs.len() - 1));
             browser.tabs[next_index].id
         });
-        Some((tab.live_view(), next))
+        let forget = browser.config.privacy.forget_closed_sites;
+        // Not through the closing page: it is gone before the cookie list arrives.
+        let through = browser.tabs.iter().find_map(Tab::live_view);
+        Some((tab.live_view(), next, forget, through))
     })
     .flatten();
-    let Some((view, next)) = closed else {
+    let Some((view, next, forget, through)) = closed else {
         return;
     };
+    if forget {
+        privacy::forget_unopened_sites(through.as_ref().map(|view| &view.core));
+    }
     if let Some(view) = view {
         close_view(&view);
     }
@@ -957,10 +963,14 @@ fn restart_engine() {
 fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
     let config_dir = state::with(|browser| browser.config_dir.clone()).unwrap_or_default();
     let saved = customization::save(&config_dir, config)?;
-    let (views, style, blocking_changed, software_changed) = state::with(|browser| {
+    let (views, style, blocking_changed, restart, javascript_changed) = state::with(|browser| {
+        let old = &browser.config;
         let blocking_changed = browser.blocking() != saved.privacy.aggressive_ad_tracker_blocking;
-        let software_changed =
-            browser.config.performance.software_rendering != saved.performance.software_rendering;
+        // These are read when the engine starts (see profile.rs), so it restarts.
+        let restart = old.performance.software_rendering != saved.performance.software_rendering
+            || old.privacy.encrypted_dns != saved.privacy.encrypted_dns
+            || blocking_changed;
+        let javascript_changed = old.webpage.javascript != saved.webpage.javascript;
         browser.set_config(saved.clone());
         let views = browser
             .tabs
@@ -971,7 +981,8 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
             views,
             browser.page_style.clone(),
             blocking_changed,
-            software_changed,
+            restart,
+            javascript_changed,
         )
     })
     .ok_or("Browser state is unavailable.")?;
@@ -985,6 +996,14 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
             );
         }
         privacy::run_script(&view.core, &style);
+        if javascript_changed && !restart {
+            unsafe {
+                if let Ok(settings) = view.core.Settings() {
+                    let _ = settings.SetIsScriptEnabled(saved.webpage.javascript);
+                }
+                let _ = view.core.Reload();
+            }
+        }
         if let Ok(controller2) = windows::core::Interface::cast::<
             webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller2,
         >(&view.controller)
@@ -994,7 +1013,7 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
             }
         }
     }
-    if software_changed {
+    if restart {
         restart_engine();
     }
     Ok(())
@@ -1073,6 +1092,69 @@ pub fn is_allowed_navigation(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https") || url.as_str() == "about:blank"
 }
 
+/// Query parameters that only tie a click to an ad, campaign or profile.
+const TRACKING_PARAMETERS: &[&str] = &[
+    "fbclid",
+    "gclid",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "yclid",
+    "twclid",
+    "ttclid",
+    "igshid",
+    "mc_cid",
+    "mc_eid",
+    "_hsenc",
+    "_hsmi",
+    "mkt_tok",
+    "li_fat_id",
+    "oly_anon_id",
+    "oly_enc_id",
+    "vero_id",
+    "rb_clickid",
+    "s_cid",
+    "srsltid",
+    "_ga",
+    "_gl",
+];
+
+/// The address without tracking parameters (any `utm_*` and the list above), or `None`
+/// when it has none.
+pub fn without_tracking(url: &Url) -> Option<Url> {
+    let tracking = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        name.starts_with("utm_") || TRACKING_PARAMETERS.contains(&name.as_str())
+    };
+    url.query_pairs().any(|(name, _)| tracking(&name)).then(|| {
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(name, _)| !tracking(name))
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
+        let mut clean = url.clone();
+        if kept.is_empty() {
+            clean.set_query(None);
+        } else {
+            clean.query_pairs_mut().clear().extend_pairs(kept);
+        }
+        clean
+    })
+}
+
+/// The HTTPS address to try first for a plain-HTTP page, or `None` for HTTPS pages,
+/// home-network hosts and addresses with their own port.
+pub fn https_upgrade(url: &Url) -> Option<Url> {
+    let host = url.host_str()?;
+    if url.scheme() != "http" || url.port().is_some() || is_local_host(host) {
+        return None;
+    }
+    let mut upgraded = url.clone();
+    upgraded.set_scheme("https").ok()?;
+    Some(upgraded)
+}
+
 /// Private IPv4 addresses, loopback and `.local` names are home-network hosts,
 /// which rarely serve HTTPS, so they open over plain HTTP.
 fn is_local_host(value: &str) -> bool {
@@ -1138,6 +1220,34 @@ mod tests {
     use super::*;
 
     use crate::customization::DEFAULT_SEARCH_URL as SEARCH;
+
+    #[test]
+    fn plain_http_pages_are_tried_over_https_first() {
+        let upgrade = |input: &str| https_upgrade(&Url::parse(input).unwrap()).map(String::from);
+        assert_eq!(
+            upgrade("http://neverssl.com/a?b=1"),
+            Some("https://neverssl.com/a?b=1".into())
+        );
+        assert_eq!(upgrade("https://example.com/"), None);
+        assert_eq!(upgrade("http://localhost:8080/search?q=a"), None);
+        assert_eq!(upgrade("http://192.168.1.1/"), None);
+        assert_eq!(upgrade("http://example.com:8000/"), None);
+    }
+
+    #[test]
+    fn tracking_parameters_are_dropped_and_others_kept() {
+        let clean = |input: &str| without_tracking(&Url::parse(input).unwrap()).map(String::from);
+        assert_eq!(
+            clean("https://shop.example/item?id=7&utm_source=mail&fbclid=abc&color=red"),
+            Some("https://shop.example/item?id=7&color=red".into())
+        );
+        assert_eq!(
+            clean("https://example.com/?UTM_Campaign=x#top"),
+            Some("https://example.com/#top".into())
+        );
+        assert_eq!(clean("https://example.com/search?q=utm_source"), None);
+        assert_eq!(clean("https://example.com/"), None);
+    }
 
     #[test]
     fn searches_plain_language_with_the_configured_engine() {

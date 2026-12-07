@@ -50,11 +50,41 @@ abandoned profiles are removed before a later session starts.
   interface is native: there is no IPC endpoint, framework script or custom URL
   scheme for a page to reach.
 - WebView2 crash dumps stay on the PC instead of being uploaded to Microsoft.
+- WebView2 does not contact Microsoft on start: its experiment service
+  (`config.edge.skype.com`) and component updater (`edge.microsoft.com`) are off, and
+  SmartScreen lookups too. Built-in components such as the tracking prevention lists
+  ship with WebView2 and update with it. Measured: opening a page contacts only that
+  page's servers (and the DNS resolver below).
+- DNS lookups are encrypted and go to Quad9 (`dns.quad9.net`, a non-profit that keeps
+  no IP addresses) instead of the network's resolver, so the network provider does
+  not see which sites are looked up. There is no fallback to unencrypted DNS. A
+  setting; on by default.
+- HTTPS first: a plain-HTTP address is loaded over HTTPS. If that fails, or the page
+  has not started loading within 3 seconds, it loads over HTTP and a notice says the
+  site is not encrypted; that host then stays on HTTP until Still closes. Home-network
+  addresses (`localhost`, private IPs, `.local`) and addresses with their own port are
+  left alone.
+- Tracking parameters (`utm_*`, `fbclid`, `gclid`, `msclkid` and similar) are removed
+  from a page's address before it loads, so neither the site nor its scripts see them.
+- No link-click pings (`<a ping>`), and no preloading or pre-resolving of pages that
+  were not opened.
+- Only sites open in a tab (awake or asleep) keep their cookies. After a page loads
+  or a tab closes, cookies of every other site are deleted: sites whose last tab
+  closed, and sites a page only passed through, such as a tracker that redirects to
+  the real page to set its own cookie on the way ("bounce tracking"). A setting; on
+  by default. Sign-ins that rely on another site's cookies (signing in through a
+  different company's account) may not last with it on.
+- Downloaded files keep Windows' "from the internet" marker but not the address of
+  the page and file they came from, which Windows otherwise stores with each file.
 - Release builds ignore `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, which could
   otherwise open a remote debugging port.
 - Strict WebView2 Tracking Prevention and a compact native blocker are on by
   default and may be switched off by the user.
-- Outgoing third-party-cookie stripping is on by default and follows the ad/tracker blocking switch.
+- Third-party cookies are blocked (not stored, not sent, not readable in frames from
+  other sites), with outgoing requests also stripped of them. Both follow the
+  ad/tracker blocking switch.
+- JavaScript can be switched off in the settings menu; pages then load without
+  running their scripts.
 - Password autosave and general autofill disabled at generic and native layers.
 - Browser extensions, separate popup windows, page developer tools, host objects,
   and page web messaging disabled. Downloads go to the Downloads folder and no
@@ -95,8 +125,11 @@ visited sites, the operating-system web runtime, and the configured search engin
 (a local SearXNG instance by default, plus the engines it queries) retain their own
 visibility and policies.
 
-Third-party-cookie stripping covers outgoing subresource requests. It is not a
-claim that every future WebView2 storage mechanism or site workaround is defeated.
+Third-party cookie blocking is Chromium's own; third-party storage is already
+partitioned per site by WebView2. It is not a claim that every future storage
+mechanism or site workaround (such as redirect "bounce" tracking) is defeated.
+Forgetting sites removes their cookies; their other site storage stays until Still
+closes.
 The compact blocker intentionally trades broad filter-list coverage for predictable
 startup and memory cost.
 

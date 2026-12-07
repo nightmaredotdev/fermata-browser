@@ -15,8 +15,11 @@ use webview2_com::{
 };
 use windows::core::{Interface, HSTRING, PCWSTR};
 
-/// The same features wry turned off: Edge's own page UI and SmartScreen lookups.
-const BASE_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+/// Edge's own page UI and SmartScreen lookups off, as wry has them, and no contact with
+/// Microsoft's experiment service or component updater on each start. Components such
+/// as the tracking prevention lists ship with WebView2 and update with it.
+const BASE_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+     --disable-variations-seed-fetch --disable-component-update";
 /// How long the engine outlives the last view, so quick tab switches do not restart it.
 const STOP_AFTER_MS: u32 = 3000;
 

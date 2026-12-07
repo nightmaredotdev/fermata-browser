@@ -24,6 +24,7 @@ pub const SLEEP_TIMER: usize = 1;
 pub const ENGINE_TIMER: usize = 2;
 pub const QUIT_TIMER: usize = 3;
 pub const KEEPASS_TIMER: usize = 4;
+pub const UPGRADE_TIMER: usize = 5;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -352,6 +353,7 @@ unsafe extern "system" fn window_proc(
                 ENGINE_TIMER => engine::stop_timer(),
                 QUIT_TIMER => destroy(),
                 KEEPASS_TIMER => crate::keepass::poll(),
+                UPGRADE_TIMER => crate::privacy::upgrade_timed_out(),
                 _ => {}
             }
             return LRESULT(0);
