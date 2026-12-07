@@ -1,6 +1,6 @@
 [package]
 name = "still-browser"
-version = "1.0.0-beta.6"
+version = "1.0.0-beta.7"
 description = "A private-by-default, low-RAM browser for Windows"
 authors = ["Still contributors"]
 edition = "2021"
@@ -18,7 +18,6 @@ embed-resource = "3"
 oxc = { version = "=0.158.0", default-features = false, features = ["minifier", "mangler", "codegen"] }
 
 [dependencies]
-base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # KeePassXC's browser protocol encrypts with NaCl crypto_box (X25519 + XSalsa20-Poly1305).
 crypto_box = { version = "0.9", default-features = false, features = ["salsa20", "alloc"] }
 serde = { version = "1", features = ["derive"] }
