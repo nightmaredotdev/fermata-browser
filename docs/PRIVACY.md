@@ -15,9 +15,13 @@ gone when that process closes.
   are never copied;
 - `brands.json`: the browser's name and version numbers as sites are told them (see
   below), read on the first HTTPS page and kept until WebView2 updates. It holds
-  nothing about the user or the sites visited.
+  nothing about the user or the sites visited;
+- `ublock\`, only while blocking is on: uBlock Origin Lite as
+  released by its author (about 47 MB unpacked). It holds no browsing data; the
+  folder is deleted at the next start after the switch is turned off.
 
-Still is a portable exe: it installs nothing and registers nothing with Windows.
+Still is a portable exe: it installs nothing, and registers nothing with Windows
+unless it is made the default browser (see below).
 
 ## Not intentionally persisted
 
@@ -70,8 +74,11 @@ abandoned profiles are removed before a later session starts.
   has not started loading within 3 seconds, it loads over HTTP and a notice says the
   site is not encrypted; that host then stays on HTTP until Still closes. Home-network
   addresses (`localhost`, private IPs, `.local`) and addresses with their own port are
-  left alone. With strict HTTPS (a setting, off by default) a site without HTTPS is
-  refused instead.
+  left alone. An address typed without `https://` goes the same way. With strict
+  HTTPS (a setting, on by default) a site without HTTPS is refused instead of
+  loading unencrypted; the menu then offers **Allow {host} without HTTPS**, which
+  adds the host to `plainHttpSites` in preferences.json (HTTPS is still tried
+  first there).
 - Sites are told Still is Microsoft Edge, which it is underneath: WebView2's extra
   "Microsoft Edge WebView2" brand is left out of the client hints (`Sec-CH-UA`
   headers and `navigator.userAgentData`, in pages, frames and workers), so Still is
@@ -95,20 +102,52 @@ abandoned profiles are removed before a later session starts.
   the page and file they came from, which Windows otherwise stores with each file.
 - Release builds ignore `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, which could
   otherwise open a remote debugging port.
-- Strict WebView2 Tracking Prevention and a compact native blocker are on by
-  default and may be switched off by the user.
-- Third-party cookies are blocked (not stored, not sent, not readable in frames from
-  other sites), with outgoing requests also stripped of them. Both follow the
-  ad/tracker blocking switch.
+- "Block ads, trackers & third-party cookies" (on by default) turns on Strict
+  WebView2 Tracking Prevention, blocks third-party cookies, and blocks ads with
+  uBlock Origin Lite: its filter lists (uBlock filters, EasyList, EasyPrivacy, Peter
+  Lowe's list and the badware and malware-site lists) also strip YouTube's video
+  ads from the player's data. Still downloads one pinned version
+  from the official `uBlockOrigin/uBOL-home` GitHub release with Windows' own
+  `curl.exe`, refuses it unless its SHA-256 matches the one built into Still, and
+  unpacks it. Its rules run inside the engine; its script wakes only to set them up.
+  It costs about 30 MB of memory once idle. Isolated tabs are InPrivate, where the
+  engine runs no extensions, so only tracking prevention and the cookie block work
+  there. Until the first download finishes, pages load without ad blocking. Full
+  uBlock Origin needs Manifest V2, which current Chromium no longer runs.
+- Third-party cookies are blocked by the engine (not stored, not sent, not readable
+  in frames from other sites).
 - JavaScript can be switched off in the settings menu; pages then load without
   running their scripts.
 - An isolated tab (`Ctrl+Shift+N`) uses an in-private engine profile of its own: its
   cookies and storage are kept only in memory, are not shared with other tabs, and
   are gone when its last tab closes. Its pages are not added to the session history.
-- With "WebRTC through the main route only" (a setting, on by default) calls and
-  live video use only the network route Windows uses, so with a VPN on they cannot
-  reveal the real IP address through another one. Without camera or microphone
-  access pages get only the main route anyway.
+- Calls and live video (WebRTC) always use only the network route Windows uses, so
+  with a VPN on they cannot reveal the real IP address through another one.
+- Pages may start sound or open pop-ups only after the user clicks or types in them.
+  Still's own scripts run without counting as a user action (WebView2's usual way of
+  running them would), so a page never gets that permission from Still. Muted video
+  still plays by itself, and Still's own play control counts as the user acting.
+- **Keep this site signed in** (in the menu, for the active page's site): closing
+  Still normally signs out of everything, since the whole profile is deleted. For the
+  sites chosen, the lasting cookies (what a "remember me" sign-in sets) are kept in
+  `signed-in.bin` next to `preferences.json`, encrypted for the Windows user (DPAPI),
+  so they are useless copied to another account or PC. They are put back when the
+  engine first starts, and their cookies are not forgotten while Still runs. Cookies
+  that end with the session and other site storage are not kept, so a site that
+  keeps its sign-in there still signs out. The file is written after a page of a
+  kept site loads and when Still closes; it is deleted once no site is kept.
+  Isolated tabs never use it.
+- Bookmarks are kept in `bookmarks.txt` next to `preferences.json`, as plain text
+  (address and title). The downloads list (`Ctrl+J`) is kept only in memory, like
+  the history.
+- **Set as default browser…** writes the entries Windows needs for a browser under
+  `HKEY_CURRENT_USER` (`Software\Classes\StillURL`,
+  `Software\Clients\StartMenuInternet\Still` and a `Still` value in
+  `Software\RegisteredApplications`), pointing at that copy of `Still.exe`, and opens
+  Windows' Default apps page, where the choice is made. Nothing is written before
+  that; **Remove Still from Windows' browsers** deletes all of it. A link from
+  another app opens as a new tab in the Still already running (only http and https
+  addresses are accepted).
 - With "No referrer to other sites" (a setting, off by default) pages send their
   address only to their own site: links, frames, images and requests to other sites
   carry no `Referer`, and the next site sees no `document.referrer`. Without it they
@@ -117,18 +156,20 @@ abandoned profiles are removed before a later session starts.
   the usual policy. A page that sets its own referrer policy overrides it, and some
   logins, payment pages and image hosts that check the referrer fail with it on.
   Applies to tabs opened after the setting changes.
+- The picture-in-picture player reads what a page plays (the "now playing" details a
+  page gives the system's media controls, and the player's time) through the
+  engine's own protocol, not a page script. To offer previous, next and seeking, a
+  small script notes which of those actions the page handles; Still asks it through
+  an event whose name is random and new every session, and it adds nothing the page
+  can call. The player downloads nothing (no artwork).
 - Password autosave and general autofill disabled at generic and native layers.
-- Browser extensions, separate popup windows, page developer tools, host objects,
-  and page web messaging disabled. Downloads go to the Downloads folder and no
+- Browser extensions (other than uBlock Origin Lite, while blocking is on), separate
+  popup windows, page developer tools, host objects, and page web messaging disabled. Downloads go to the Downloads folder and no
   download history is kept.
 - Every download asks first ("Save notes.pdf from site.com?"), so a site cannot save
   a file without a yes. For programs, scripts, installers, shortcuts and disk images
   the question warns that the file can change the PC, and "No" is the default answer.
-- With blocking on, YouTube video ads are removed from the player's data (YouTube
-  serves them from its own servers, so the request blocker cannot stop them); any
-  that still play are muted and skipped. Applies to tabs opened after the setting
-  changes.
-- With blocking on, the first YouTube page of a session
+- The first YouTube page of a session
   gets YouTube's own dark-theme cookie (`PREF=f6=40000000`, no identifier) before it
   is drawn, so it opens dark instead of flashing white. It is deleted with every other
   cookie when Still closes.
@@ -142,7 +183,11 @@ abandoned profiles are removed before a later session starts.
 - Every site is asked for US English (`Accept-Language: en-US`), the most common
   setting, whatever language Windows uses.
 - Permissions chosen in the settings menu ("Refuse without asking") are refused
-  silently; WebView2 asks for the others, and an answer lasts until Still closes.
+  silently. For the others Still asks ("Allow meet.google.com to use your camera?",
+  No by default) and remembers the answer for that site in `sitePermissions` in
+  preferences.json; answers given in isolated tabs are not remembered. The menu's
+  **Site exceptions** lists every remembered answer, HTTPS exception and site kept
+  signed in; choosing one undoes it.
   By default location, notifications, reading the clipboard, installed fonts,
   screen layout (several screens) and motion sensors are refused (the last three
   are mostly used to fingerprint); camera, microphone, files and several downloads
@@ -180,23 +225,25 @@ Still reduces local residue and common tracking. It does not make a user anonymo
 hide an IP address, replace Tor, stop fingerprinting, inspect TLS, or guarantee
 every advertisement and tracker is blocked. Network providers, DNS services,
 visited sites, the operating-system web runtime, and the configured search engine
-(a local SearXNG instance by default, plus the engines it queries) retain their own
+(DuckDuckGo by default) retain their own
 visibility and policies.
 
-Fingerprinting is not faked: a browser that reports false values (screen, fonts,
-graphics, time zone) is rarer, not harder to recognise, and breaks sites. Test sites
+Fingerprinting is not faked by default: a browser that reports false values
+(screen, fonts, graphics, time zone) is rarer, not harder to recognise, and breaks
+sites. "Resist fingerprinting" (off by default) changes only two values that are
+common anyway: pages, frames from other sites and workers are told the time zone is
+UTC and the PC has 4 processor cores. The engine itself reports them (each frame is
+held back until it is set up), so no page script can tell. Sites then show times in
+UTC. Language is always US English. Test sites
 such as EFF's Cover Your Tracks will call Still's fingerprint (nearly) unique, as
 they do for almost every ordinary browser; its graphics-card values give the most
-away. The same test reports "partial" tracker blocking: its own test-tracker domains
-are not on Still's compact block list, so they load.
+away.
 
 Third-party cookie blocking is Chromium's own; third-party storage is already
 partitioned per site by WebView2. It is not a claim that every future storage
 mechanism or site workaround (such as redirect "bounce" tracking) is defeated.
 Forgetting sites does not clear the HTTP cache, which WebView2 already keeps apart
 per site and deletes when Still closes.
-The compact blocker intentionally trades broad filter-list coverage for predictable
-startup and memory cost.
 
 Deleting files cannot guarantee forensic erasure on every filesystem. A hostile
 operating system, compromised WebView2 runtime, screen capture, malware, or an

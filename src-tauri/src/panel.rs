@@ -1,6 +1,6 @@
 //! A small list over the page, drawn like the tab strip: the tabs while `Ctrl+Tab` is
-//! held, or this session's history while it is searched from the address box. It never
-//! takes the focus, so typing and the held keys stay where they were.
+//! held, or the history, bookmarks or downloads searched from the address box (see
+//! `lists`). It never takes the focus, so typing and the held keys stay where they were.
 
 use crate::{browser, toolbar, window};
 use std::cell::{Cell, RefCell};
@@ -23,11 +23,18 @@ const WIDTH: i32 = 460;
 pub enum Kind {
     Tabs,
     History,
+    Bookmarks,
+    Downloads,
+    /// Pages suggested while an address is typed (see `lists::suggest`).
+    Suggestions,
 }
+
+/// No row is marked (suggestions, until an arrow key marks one).
+pub const NO_HIGHLIGHT: usize = usize::MAX;
 
 pub struct Row {
     pub title: String,
-    /// Shown muted at the end of the row: the site, for history.
+    /// Shown muted at the end of the row: the site, or a download's progress.
     pub detail: String,
     /// A dot before the title, for tabs: `Some(true)` for a live page, `Some(false)`
     /// for a sleeping one.
@@ -75,7 +82,7 @@ pub fn show(kind: Kind, rows: Vec<Row>, highlight: usize) {
     let height = count * scaled(ROW) + 2 * scaled(PAD);
     let (left, top) = match kind {
         // Under the address box, like a list of suggestions.
-        Kind::History => {
+        Kind::History | Kind::Bookmarks | Kind::Downloads | Kind::Suggestions => {
             let pill = toolbar::address_screen_rect();
             (pill.left, pill.bottom + scaled(4))
         }
@@ -122,7 +129,11 @@ pub fn set_highlight(highlight: usize) {
 
 fn keep_in_view() {
     PANEL.with(|cell| {
-        if let Some(panel) = cell.borrow_mut().as_mut() {
+        if let Some(panel) = cell
+            .borrow_mut()
+            .as_mut()
+            .filter(|panel| panel.highlight != NO_HIGHLIGHT)
+        {
             if panel.highlight < panel.scroll {
                 panel.scroll = panel.highlight;
             } else if panel.highlight >= panel.scroll + VISIBLE {
@@ -198,7 +209,7 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
             let clicked = PANEL.with(|cell| {
                 let cell = cell.borrow();
@@ -207,7 +218,7 @@ unsafe extern "system" fn window_proc(
                 (row < panel.rows.len()).then_some((panel.kind, row))
             });
             if let Some((kind, row)) = clicked {
-                browser::panel_clicked(kind, row);
+                browser::panel_clicked(kind, row, message == WM_RBUTTONDOWN);
             }
             return LRESULT(0);
         }
@@ -221,8 +232,10 @@ unsafe extern "system" fn window_proc(
                 if let Some(panel) = cell.borrow().as_ref() {
                     let end = (panel.scroll + VISIBLE).min(panel.rows.len());
                     let empty = match panel.kind {
-                        Kind::Tabs => "",
+                        Kind::Tabs | Kind::Suggestions => "",
                         Kind::History => "No pages match",
+                        Kind::Bookmarks => "No bookmarks match",
+                        Kind::Downloads => "No downloads in this session",
                     };
                     toolbar::paint_panel(
                         dc,

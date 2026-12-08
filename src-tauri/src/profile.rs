@@ -69,16 +69,12 @@ pub fn prepare(config: &CustomizationConfig, config_dir: &Path, session_dir: &Pa
         &["net", "network_prediction_options"],
         json!(2),
     );
-    // Only the route the system uses (the VPN when one is on) may carry WebRTC.
-    let webrtc = if config.privacy.webrtc_main_route_only {
-        "default_public_interface_only"
-    } else {
-        "default"
-    };
+    // Only the route the system uses (the VPN when one is on) may carry WebRTC, so
+    // calls cannot reveal the real IP address through another one.
     set(
         &mut preferences,
         &["webrtc", "ip_handling_policy"],
-        json!(webrtc),
+        json!("default_public_interface_only"),
     );
     write(&preferences_path, &preferences);
 

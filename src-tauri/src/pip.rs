@@ -3,14 +3,17 @@
 //! its top strip moves it, its edges resize it, double-clicking the strip brings the
 //! page back as a normal tab, and middle-clicking the strip closes the tab.
 //!
-//! A page with sound, in a window made short, gives way to a small player: play or
-//! pause, the volume, and mute. The page stays loaded and keeps playing.
+//! A page with sound, in a window made short, gives way to a small player: the title
+//! (in the strip), artist and site as the page gives them to the system's media
+//! controls, a progress bar that seeks, previous / play or pause / next, the volume, and
+//! mute. The page stays loaded and keeps playing.
 
+use crate::privacy::NowPlaying;
 use crate::{
     browser::{self, Action},
     state, toolbar, window,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -36,12 +39,22 @@ const MARGIN: i32 = 24;
 const MIN_WIDTH: i32 = 220;
 const MIN_HEIGHT: i32 = 140;
 /// A page with sound in a window shorter than this shows the player instead.
-const PLAYER_BELOW: i32 = 140;
+const PLAYER_BELOW: i32 = 180;
 /// The shortest the window gets with the player.
-const PLAYER_MIN_HEIGHT: i32 = 84;
+const PLAYER_MIN_HEIGHT: i32 = 132;
 const WM_LAYOUT: u32 = WM_APP + 1;
 const FLASH_TIMER: usize = 1;
 const FLASH_FOR_MS: u32 = 1200;
+/// While the player shows, what plays is read again this often.
+const POLL_TIMER: usize = 2;
+const POLL_MS: u32 = 1000;
+
+const NO_RECT: RECT = RECT {
+    left: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+};
 
 thread_local! {
     static WINDOW: Cell<isize> = const { Cell::new(0) };
@@ -54,12 +67,19 @@ thread_local! {
     /// Whether the strip shows the volume in place of the title for a moment.
     static FLASH: Cell<bool> = const { Cell::new(false) };
     static ZONES: Cell<toolbar::PlayerZones> = const { Cell::new(toolbar::PlayerZones {
-        play: RECT { left: 0, top: 0, right: 0, bottom: 0 },
-        slider: RECT { left: 0, top: 0, right: 0, bottom: 0 },
-        label: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+        play: NO_RECT,
+        previous: NO_RECT,
+        next: NO_RECT,
+        progress: NO_RECT,
+        slider: NO_RECT,
+        label: NO_RECT,
     }) };
     /// Set while the volume slider is dragged.
     static DRAGGING: Cell<bool> = const { Cell::new(false) };
+    /// Where the progress bar is dragged to (0 to 1), while it is.
+    static SEEKING: Cell<Option<f64>> = const { Cell::new(None) };
+    /// What the page plays, as last read.
+    static NOW: RefCell<Option<NowPlaying>> = const { RefCell::new(None) };
 }
 
 pub fn hwnd() -> Option<HWND> {
@@ -121,6 +141,7 @@ pub fn close() {
     PLAYER.set(false);
     VOLUME.set(None);
     FLASH.set(false);
+    forget_playing();
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
@@ -220,8 +241,14 @@ fn update_layout(hwnd: HWND) {
     let player = has_sound() && client.bottom < scaled(hwnd, PLAYER_BELOW);
     if PLAYER.replace(player) != player {
         browser::resize_views();
-        if player {
-            browser::read_pip_volume();
+        unsafe {
+            if player {
+                browser::read_pip_volume();
+                browser::read_now_playing(true);
+                SetTimer(Some(hwnd), POLL_TIMER, POLL_MS, None);
+            } else {
+                let _ = KillTimer(Some(hwnd), POLL_TIMER);
+            }
         }
     }
     unsafe {
@@ -243,6 +270,31 @@ pub fn show_volume(percent: u32, flash: bool) {
         }
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
+}
+
+/// What the page plays was read: the player shows it.
+pub fn show_playing(now: Option<NowPlaying>) {
+    let Some(hwnd) = hwnd() else {
+        return;
+    };
+    if NOW.with(|known| known.replace(now.clone()) != now) {
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}
+
+/// Forgets what played: the window closed, or holds another tab.
+pub fn forget_playing() {
+    NOW.with(|now| now.borrow_mut().take());
+    SEEKING.set(None);
+}
+
+/// Where on the progress bar `x` is, from 0 to 1.
+fn progress_at(x: i32) -> f64 {
+    let bar = ZONES.get().progress;
+    let width = (bar.right - bar.left).max(1);
+    f64::from((x - bar.left).clamp(0, width)) / f64::from(width)
 }
 
 /// The page's volume in percent, if read.
@@ -338,6 +390,10 @@ unsafe extern "system" fn window_proc(
             update_layout(hwnd);
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == POLL_TIMER => {
+            browser::read_now_playing(false);
+            return LRESULT(0);
+        }
         WM_TIMER if wparam.0 == FLASH_TIMER => {
             let _ = KillTimer(Some(hwnd), FLASH_TIMER);
             FLASH.set(false);
@@ -350,7 +406,28 @@ unsafe extern "system" fn window_proc(
             let zones = ZONES.get();
             if let Some(id) = browser::pip_tab() {
                 if inside(&zones.play, x, y) {
-                    browser::run(Action::TogglePlay(id));
+                    let playing = NOW.with(|now| now.borrow().as_ref().map(|now| now.playing));
+                    match playing {
+                        Some(playing) => {
+                            // Shown at once; the next reading confirms it.
+                            NOW.with(|now| {
+                                if let Some(now) = now.borrow_mut().as_mut() {
+                                    now.playing = !playing;
+                                }
+                            });
+                            browser::pip_play_pause(playing);
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                        None => browser::run(Action::TogglePlay(id)),
+                    }
+                } else if inside(&zones.previous, x, y) {
+                    browser::pip_media_action("previoustrack");
+                } else if inside(&zones.next, x, y) {
+                    browser::pip_media_action("nexttrack");
+                } else if inside(&zones.progress, x, y) {
+                    SEEKING.set(Some(progress_at(x)));
+                    SetCapture(hwnd);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 } else if inside(&zones.label, x, y) {
                     browser::run(Action::ToggleMute(Some(id)));
                 } else if inside(&zones.slider, x, y) {
@@ -365,7 +442,33 @@ unsafe extern "system" fn window_proc(
             slide_to((lparam.0 & 0xffff) as u16 as i16 as i32);
             return LRESULT(0);
         }
-        WM_CAPTURECHANGED => DRAGGING.set(false),
+        WM_MOUSEMOVE if SEEKING.get().is_some() => {
+            SEEKING.set(Some(progress_at((lparam.0 & 0xffff) as u16 as i16 as i32)));
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP if SEEKING.get().is_some() => {
+            let fraction = progress_at((lparam.0 & 0xffff) as u16 as i16 as i32);
+            SEEKING.set(None);
+            let _ = ReleaseCapture();
+            // Shown at once; the next reading confirms it.
+            let duration = NOW.with(|now| {
+                let mut now = now.borrow_mut();
+                let now = now.as_mut()?;
+                let duration = now.duration?;
+                now.position = Some(fraction * duration);
+                Some(duration)
+            });
+            if let Some(duration) = duration {
+                browser::pip_seek(fraction * duration);
+            }
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED => {
+            DRAGGING.set(false);
+            SEEKING.set(None);
+        }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             if DRAGGING.replace(false) {
                 let _ = ReleaseCapture();
@@ -438,9 +541,31 @@ unsafe extern "system" fn window_proc(
                 .get()
                 .then(|| VOLUME.get().map(|volume| format!("Volume {volume}%")))
                 .flatten();
-            toolbar::paint_pip_strip(dc, strip, flash, dpi);
+            // While the player shows, the strip has the title the page gives the
+            // system's media controls, if any.
+            let label = flash.or_else(|| {
+                PLAYER.get().then(|| {
+                    NOW.with(|now| {
+                        now.borrow()
+                            .as_ref()
+                            .map(|now| now.title.trim().to_owned())
+                            .filter(|title| !title.is_empty())
+                    })
+                })?
+            });
+            toolbar::paint_pip_strip(dc, strip, label, dpi);
             if PLAYER.get() {
-                ZONES.set(toolbar::paint_pip_player(dc, area(), VOLUME.get(), dpi));
+                let area = area();
+                let zones = NOW.with(|now| {
+                    let now = now.borrow();
+                    let view = toolbar::PlayerView {
+                        volume: VOLUME.get(),
+                        now: now.as_ref(),
+                        seeking: SEEKING.get(),
+                    };
+                    toolbar::paint_pip_player(dc, area, view, dpi)
+                });
+                ZONES.set(zones);
             }
             let _ = EndPaint(hwnd, &paint);
             return LRESULT(0);

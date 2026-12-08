@@ -14,8 +14,13 @@ const PIP: &str = include_str!("pip.rs");
 const PANEL: &str = include_str!("panel.rs");
 const FIND: &str = include_str!("find.rs");
 const NOTES: &str = include_str!("notes.rs");
+const BOOKMARKS: &str = include_str!("bookmarks.rs");
+const LISTS: &str = include_str!("lists.rs");
+const KEEP: &str = include_str!("keep.rs");
+const DEFAULT_BROWSER: &str = include_str!("default_browser.rs");
+const UBLOCK: &str = include_str!("ublock.rs");
 
-fn all_sources() -> [(&'static str, &'static str); 13] {
+fn all_sources() -> [(&'static str, &'static str); 18] {
     [
         ("main.rs", MAIN),
         ("browser.rs", BROWSER),
@@ -30,6 +35,11 @@ fn all_sources() -> [(&'static str, &'static str); 13] {
         ("panel.rs", PANEL),
         ("find.rs", FIND),
         ("notes.rs", NOTES),
+        ("bookmarks.rs", BOOKMARKS),
+        ("lists.rs", LISTS),
+        ("keep.rs", KEEP),
+        ("default_browser.rs", DEFAULT_BROWSER),
+        ("ublock.rs", UBLOCK),
     ]
 }
 
@@ -63,13 +73,14 @@ fn every_view_is_hardened_before_use() {
         "SetIsPasswordAutosaveEnabled(false)",
         "SetIsGeneralAutofillEnabled(false)",
         "TRACKING_PREVENTION_LEVEL_STRICT",
-        "RemoveHeader(&cookie_header)",
         "add_script(core, CONSENT_SCRIPT)",
         "COREWEBVIEW2_PERMISSION_STATE_DENY",
         "browser::shortcut(",
     ] {
         assert!(PRIVACY.contains(policy), "privacy.rs is missing {policy}");
     }
+    // Third-party cookies are refused by the engine itself (see profile.rs).
+    assert!(PROFILE.contains("\"block_third_party_cookies\""));
     assert!(
         BROWSER.contains("if let Err(error) = privacy::harden("),
         "a view that could not be hardened must be closed, not shown"

@@ -16,34 +16,36 @@ flipped when needed. Everything else is fixed.
 - Font, density, animation, corner radius, and interface scale are fixed.
 - Webpage motion is always reduced.
 - One live-tab limit. Sleep timing, memory-pressure unloading, background pausing, and no page preloading are fixed.
-- One optional switch for ad/tracker blocking and third-party-cookie stripping.
+- One switch for blocking ads, trackers and third-party cookies (on by default). Ads
+  are blocked by uBlock Origin Lite, downloaded once (see PRIVACY.md); about 30 MB
+  of memory once idle.
 - Optional software rendering: pages are drawn by the CPU instead of the GPU, which
   uses less memory but more CPU while scrolling or playing video. Off by default.
 
 ## Search engine
 
-Text typed in the address bar that is not an address goes to the search engine in
-`searchUrl` inside `%APPDATA%\org.stillbrowser.app\preferences.json` (edit it while
-Still is closed). `%s` marks where the query goes. The default is a local SearXNG
-instance:
+Text typed in the address bar that is not an address goes to the search engine. The
+menu's **Search engine** offers DuckDuckGo (the default), Brave Search, Startpage,
+Mullvad Leta and Mojeek. Any other engine can be set as `searchUrl` in
+`%APPDATA%\org.stillbrowser.app\preferences.json` while Still is closed; `%s` marks
+where the query goes (DuckDuckGo Lite, for one:
+`https://lite.duckduckgo.com/lite/?q=%s`).
 
-```json
-"searchUrl": "http://localhost:8080/search?q=%s"
-```
+**Self-hosted first**, at the bottom of the same submenu, sends searches to a
+self-hosted engine such as SearXNG (below) first. Its address is
+`selfHostedSearchUrl`, `http://localhost:8080/search?q=%s` by default. A search
+engine on this PC or the home network set as `searchUrl` by an older version moves
+there by itself, with the switch on.
 
-If the engine cannot be reached (SearXNG not running, for one), the search opens on
-the fallback engine in `fallbackSearchUrl` instead, with a short note saying so, and
-searches go there for five minutes before the configured engine is tried again. The
-default fallback is DuckDuckGo's page without scripts:
-
-```json
-"fallbackSearchUrl": "https://html.duckduckgo.com/html/?q=%s"
-```
+If the first engine cannot be reached (SearXNG not running, for one), the search
+opens on the fallback instead, with a short note saying so, and searches go there
+for five minutes before the first engine is tried again. Behind a self-hosted
+engine, the fallback is the engine checked in the menu. Otherwise it is
+DuckDuckGo's page without scripts, or Startpage when the engine is DuckDuckGo
+itself, since both would be down together.
 
 To never send a query anywhere else, turn off "Fall back when a service is down" in
-the settings menu: an unreachable engine then shows an error page. Any http(s)
-template with `%s` works for either, e.g. DuckDuckGo Lite:
-`https://lite.duckduckgo.com/lite/?q=%s`.
+the settings menu: an unreachable engine then shows an error page.
 
 ### Running SearXNG (WSL + Docker Engine)
 

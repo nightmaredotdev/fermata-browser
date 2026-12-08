@@ -13,13 +13,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    ContentLoadingEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
-    ExecuteScriptCompletedHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
+    ContentLoadingEventHandler, DOMContentLoadedEventHandler,
+    DevToolsProtocolEventReceivedEventHandler, DocumentTitleChangedEventHandler,
+    DownloadStartingEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
-    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
-    ZoomFactorChangedEventHandler,
+    WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const CONSENT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/consent.js"));
 const YOUTUBE_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/youtube.js"));
-const COSMETIC_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/cosmetic.js"));
+const MEDIA_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/media.js"));
 const REFERRER_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/referrer.js"));
 
 pub fn create_session_directory() -> Result<(PathBuf, File), String> {
@@ -156,26 +156,9 @@ pub fn forwarded_shortcut(key: u32) -> Option<&'static str> {
     .flatten()
 }
 
-/// Every request kind except documents: top-level pages are never filtered, and frame
-/// documents are handled by the frame-navigation hook instead.
-const FILTERED_REQUEST_CONTEXTS: std::ops::RangeInclusive<i32> = 2..=16;
-
-/// The ad and cookie hook only receives requests while blocking is on; without a filter
-/// WebView2 never calls into Still for them.
-unsafe fn set_request_filters(core: &ICoreWebView2, enabled: bool) -> windows::core::Result<()> {
-    let filter = HSTRING::from("*");
-    for context in FILTERED_REQUEST_CONTEXTS {
-        let context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT(context);
-        if enabled {
-            core.AddWebResourceRequestedFilter(&filter, context)?;
-        } else {
-            core.RemoveWebResourceRequestedFilter(&filter, context)?;
-        }
-    }
-    Ok(())
-}
-
-fn read_text(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> Option<String> {
+pub(crate) fn read_text(
+    read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>,
+) -> Option<String> {
     let mut raw = PWSTR::null();
     read(&mut raw).ok()?;
     let text = unsafe { raw.to_string() };
@@ -216,6 +199,8 @@ thread_local! {
     static UPGRADING: RefCell<Vec<Upgrading>> = const { RefCell::new(Vec::new()) };
     /// Hosts without HTTPS, allowed over plain HTTP until Still closes.
     static PLAIN_HOSTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Plain-HTTP pages strict HTTPS refused, by host: the menu offers to allow them.
+    static REFUSED: RefCell<Vec<(String, Url)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Upgrading {
@@ -309,19 +294,44 @@ fn plain_http(host: String) {
     PLAIN_HOSTS.with(|hosts| hosts.borrow_mut().push(host));
 }
 
-fn strict_https() -> bool {
-    state::with(|browser| browser.config.privacy.strict_https).unwrap_or(false)
+/// Strict HTTPS applies to `host`: it is on, and the host is not one of the sites
+/// allowed over plain HTTP.
+fn strict_https(host: &str) -> bool {
+    state::with(|browser| {
+        let privacy = &browser.config.privacy;
+        privacy.strict_https && !privacy.plain_http_sites.iter().any(|site| site == host)
+    })
+    .unwrap_or(false)
+}
+
+fn refuse(host: String, url: &Url) {
+    crate::toolbar::toast(&format!(
+        "Refused: {host} has no HTTPS. The menu can allow it."
+    ));
+    REFUSED.with(|refused| {
+        let mut refused = refused.borrow_mut();
+        refused.retain(|(known, _)| *known != host);
+        refused.push((host, url.clone()));
+    });
+}
+
+/// The plain-HTTP address strict HTTPS refused for `host` in this session, if any.
+pub fn refused_page(host: &str) -> Option<Url> {
+    REFUSED.with(|refused| {
+        let refused = refused.borrow();
+        refused
+            .iter()
+            .find(|(known, _)| known == host)
+            .map(|(_, url)| url.clone())
+    })
 }
 
 /// A page whose HTTPS version failed: loads over plain HTTP, or with strict HTTPS on,
 /// is refused (the tab keeps the HTTPS attempt's error page).
 fn fall_back(core: &ICoreWebView2, original: &Url) {
     let host = original.host_str().unwrap_or_default().to_owned();
-    if strict_https() {
-        crate::toolbar::toast(&format!(
-            "Refused: {host} has no HTTPS (strict HTTPS is on)."
-        ));
-        return;
+    if strict_https(&host) {
+        return refuse(host, original);
     }
     plain_http(host);
     unsafe {
@@ -332,15 +342,13 @@ fn fall_back(core: &ICoreWebView2, original: &Url) {
 /// With strict HTTPS on, a plain-HTTP page that would load unencrypted (a site sending
 /// its own page to HTTP, or a host already known to lack HTTPS) is refused.
 fn refused_plain_http(url: &Url, redirected: bool) -> bool {
-    if !strict_https() || browser::https_upgrade(url).is_none() {
+    let host = url.host_str().unwrap_or_default().to_owned();
+    if !strict_https(&host) || browser::https_upgrade(url).is_none() {
         return false;
     }
-    let host = url.host_str().unwrap_or_default().to_owned();
     let known = PLAIN_HOSTS.with(|hosts| hosts.borrow().contains(&host));
     if redirected || known {
-        crate::toolbar::toast(&format!(
-            "Refused: {host} has no HTTPS (strict HTTPS is on)."
-        ));
+        refuse(host, url);
     }
     redirected || known
 }
@@ -388,8 +396,8 @@ enum Stored {
 
 /// What a frame stores, for a frame showing `frame` in a page showing `page`.
 fn frame_storage(frame: &Url, page: &Url) -> Stored {
-    let page_site = crate::blocker::site_of(page);
-    if crate::blocker::site_of(frame) == page_site {
+    let page_site = crate::site::site_of(page);
+    if crate::site::site_of(frame) == page_site {
         return Stored::Origin(frame.origin());
     }
     Stored::Partition(format!(
@@ -423,7 +431,7 @@ fn open_sites() -> Vec<String> {
             .tabs
             .iter()
             .filter_map(|tab| Url::parse(&tab.url).ok())
-            .map(|url| crate::blocker::site_of(&url))
+            .map(|url| crate::site::site_of(&url))
             .collect()
     })
     .unwrap_or_default()
@@ -434,8 +442,9 @@ fn clear_unopened_storage(core: &ICoreWebView2) {
     let open = open_sites();
     let gone = STORED.with(|list| {
         let mut list = list.borrow_mut();
-        let (gone, kept): (Vec<_>, Vec<_>) =
-            list.drain(..).partition(|(site, _)| !open.contains(site));
+        let (gone, kept): (Vec<_>, Vec<_>) = list
+            .drain(..)
+            .partition(|(site, _)| !open.contains(site) && !crate::keep::is_kept(site));
         *list = kept;
         gone
     });
@@ -718,13 +727,130 @@ pub fn resume_media(core: &ICoreWebView2, tab: u64) {
     });
 }
 
+/// The name of the event Still asks media.js through: random, new every session.
+fn media_event() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        use windows::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        let mut bytes = [0u8; 12];
+        let _ = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("m{hex}")
+    })
+}
+
+/// What a page is playing, for the picture-in-picture player.
+#[derive(Clone, Default, PartialEq)]
+pub struct NowPlaying {
+    pub title: String,
+    pub artist: String,
+    /// The media actions the page handles ("previoustrack", "nexttrack", "seekto").
+    pub actions: Vec<String>,
+    /// Seconds played, and the length (`None`: a live stream, or not known).
+    pub position: Option<f64>,
+    pub duration: Option<f64>,
+    /// Whether that player is playing.
+    pub playing: bool,
+}
+
+impl NowPlaying {
+    pub fn handles(&self, action: &str) -> bool {
+        self.actions.iter().any(|known| known == action)
+    }
+}
+
+/// Reads what the page plays: its "now playing" details (title and artist, as
+/// the page gives them to the system's media controls), the player that plays (or
+/// played last) and the actions the page handles. With `look_again`, finding no player
+/// means the page's players are looked for again (see `on_media`).
+pub fn now_playing(
+    core: &ICoreWebView2,
+    tab: u64,
+    look_again: bool,
+    then: impl FnOnce(Option<NowPlaying>) + 'static,
+) {
+    const READ: &str = "function(event){const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const main=all.find((media)=>!media.paused)||all.filter((media)=>media.currentTime>0).sort((a,b)=>b.currentTime-a.currentTime)[0]||all[0];const ask={};dispatchEvent(new CustomEvent(event,{detail:ask}));const data=navigator.mediaSession&&navigator.mediaSession.metadata;return{title:data?data.title:'',artist:data?data.artist:'',actions:ask.actions||[],playing:!!main&&!main.paused,position:main?main.currentTime:null,duration:main&&isFinite(main.duration)?main.duration:null}}";
+    let extra = serde_json::json!({
+        "arguments": [{ "value": media_event() }],
+        "returnByValue": true,
+    });
+    let found = if look_again {
+        |reply: &serde_json::Value| reply["result"]["value"]["position"].is_number()
+    } else {
+        |_: &serde_json::Value| true
+    };
+    on_media(core, tab, READ, extra, "still-query", found, move |reply| {
+        let value = reply.as_ref().map(|reply| &reply["result"]["value"]);
+        then(value.filter(|value| value.is_object()).map(|value| {
+            let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+            NowPlaying {
+                title: text("title"),
+                artist: text("artist"),
+                actions: value["actions"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|action| action.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                position: value["position"].as_f64(),
+                duration: value["duration"].as_f64(),
+                playing: value["playing"] == true,
+            }
+        }));
+    });
+}
+
+/// Runs one of the page's media actions ("previoustrack", "nexttrack"), as the
+/// system's media keys would.
+pub fn media_action(core: &ICoreWebView2, action: &str) {
+    let call = serde_json::json!({
+        "expression": format!(
+            "dispatchEvent(new CustomEvent({},{{detail:{{run:{}}}}}))",
+            serde_json::Value::from(media_event()),
+            serde_json::Value::from(action)
+        ),
+    });
+    devtools(core, "Runtime.evaluate", call, |_, _| {});
+}
+
+/// Moves the playing media to `seconds`: through the page's own seeking when it has
+/// one (music sites keep their state in step that way), else on the player itself.
+pub fn seek_media(core: &ICoreWebView2, tab: u64, seconds: f64) {
+    const SEEK: &str = "function(event,time){const ask={run:'seekto',seekTime:time};dispatchEvent(new CustomEvent(event,{detail:ask}));if(ask.done)return true;const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const main=all.find((media)=>!media.paused)||all.filter((media)=>media.currentTime>0).sort((a,b)=>b.currentTime-a.currentTime)[0]||all[0];if(main)main.currentTime=time;return !!main}";
+    let extra = serde_json::json!({
+        "arguments": [{ "value": media_event() }, { "value": seconds }],
+        "returnByValue": true,
+    });
+    on_media(core, tab, SEEK, extra, "still-query", |_| true, |_| {});
+}
+
+/// Plays the page's main player (the one that played last), when the page itself
+/// paused it.
+pub fn play_media(core: &ICoreWebView2, tab: u64) {
+    const PLAY: &str = "function(){const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const main=all.filter((media)=>media.currentTime>0).sort((a,b)=>b.currentTime-a.currentTime)[0]||all[0];if(main)main.play().catch(()=>{});return !!main}";
+    let extra = serde_json::json!({ "returnByValue": true });
+    let found = |reply: &serde_json::Value| reply["result"]["value"] == true;
+    on_media(core, tab, PLAY, extra, "still-query", found, |_| {});
+}
+
 /// Calls an engine protocol method, then `then` with the reply (`None` on failure).
 fn devtools(
     core: &ICoreWebView2,
     method: &str,
-    params: serde_json::Value,
+    mut params: serde_json::Value,
     then: impl FnOnce(&ICoreWebView2, Option<serde_json::Value>) + 'static,
 ) {
+    // Still's own media controls act for the user: pages may only start sound after a
+    // user action, and a click on the tab's dot is one (`run_script` says otherwise).
+    if method.starts_with("Runtime.") {
+        if let Some(params) = params.as_object_mut() {
+            params.entry("userGesture").or_insert(true.into());
+        }
+    }
     let next = core.clone();
     let mut then = Some(then);
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
@@ -789,9 +915,10 @@ fn sweep(core: &ICoreWebView2) {
                         let domain = read_text(|raw| cookie.Domain(raw)).unwrap_or_default();
                         let host = domain.trim_start_matches('.');
                         let site = Url::parse(&format!("https://{host}/"))
-                            .map(|url| crate::blocker::site_of(&url))
+                            .map(|url| crate::site::site_of(&url))
                             .unwrap_or_default();
-                        if !site.is_empty() && !open.contains(&site) {
+                        if !site.is_empty() && !open.contains(&site) && !crate::keep::is_kept(&site)
+                        {
                             let _ = deleter.DeleteCookie(&cookie);
                         }
                     }
@@ -895,6 +1022,87 @@ fn as_edge(core: &ICoreWebView2) {
         }
     }
 }
+
+/// With "Resist fingerprinting" on, a view tells pages the time zone is UTC and the PC
+/// has 4 processor cores, as many PCs do, instead of the real values. Set in the
+/// engine, so pages cannot detect a script doing it. Frames from other sites run in
+/// their own process: the engine holds each one back until it has the same values.
+fn fingerprint(core: &ICoreWebView2) {
+    let on = state::with(|browser| browser.config.privacy.resist_fingerprinting).unwrap_or(false);
+    if !on {
+        return;
+    }
+    for (method, params) in FINGERPRINT {
+        devtools(
+            core,
+            method,
+            serde_json::from_str(params).unwrap_or_default(),
+            |_, _| {},
+        );
+    }
+    let Ok(core11) = core.cast::<ICoreWebView2_11>() else {
+        return;
+    };
+    let attached = unsafe { core.GetDevToolsProtocolEventReceiver(w!("Target.attachedToTarget")) };
+    let Ok(attached) = attached else {
+        return;
+    };
+    let mut token = 0;
+    let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let json = read_text(|raw| unsafe { args.ParameterObjectAsJson(raw) }).unwrap_or_default();
+        let event: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        let session = event["sessionId"].as_str().unwrap_or_default();
+        if session.is_empty() {
+            return Ok(());
+        }
+        let session = HSTRING::from(session);
+        let mut calls: Vec<(&str, &str)> = Vec::new();
+        if matches!(
+            event["targetInfo"]["type"].as_str(),
+            Some("iframe" | "worker")
+        ) {
+            calls.extend(FINGERPRINT);
+            // Frames inside it are held back the same way.
+            calls.push(("Target.setAutoAttach", AUTO_ATTACH));
+        }
+        calls.push(("Runtime.runIfWaitingForDebugger", "{}"));
+        for (method, params) in calls {
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            unsafe {
+                let _ = core11.CallDevToolsProtocolMethodForSession(
+                    &session,
+                    &HSTRING::from(method),
+                    &HSTRING::from(params),
+                    &done,
+                );
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = attached.add_DevToolsProtocolEventReceived(&handler, &mut token);
+    }
+    devtools(
+        core,
+        "Target.setAutoAttach",
+        serde_json::from_str(AUTO_ATTACH).unwrap_or_default(),
+        |_, _| {},
+    );
+}
+
+/// What "Resist fingerprinting" sets in each page and frame.
+const FINGERPRINT: [(&str, &str); 2] = [
+    ("Emulation.setTimezoneOverride", r#"{"timezoneId":"UTC"}"#),
+    (
+        "Emulation.setHardwareConcurrencyOverride",
+        r#"{"hardwareConcurrency":4}"#,
+    ),
+];
+/// New frames and workers wait, paused, until Still has set them up.
+const AUTO_ATTACH: &str = r#"{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}"#;
 
 /// Reads the brand list on a loaded HTTPS page if it is not known yet, then applies it
 /// to every live tab and saves it.
@@ -1102,6 +1310,7 @@ fn start_download(
     let path = read_text(|raw| unsafe { args.ResultFilePath(raw) }).unwrap_or_default();
     let name = download_name(args);
     browser::download_started(tab, &name);
+    crate::lists::download_started(&path, &name);
     let operation = unsafe { args.DownloadOperation()? };
     let mut state_token = 0;
     unsafe {
@@ -1118,11 +1327,99 @@ fn start_download(
                         forget_download_origin(&path);
                     }
                     browser::download_finished(tab, &name, saved);
+                    crate::lists::download_finished(&path, saved);
                 }
                 Ok(())
             })),
             &mut state_token,
         )
+    }
+}
+
+/// A permission request waiting for the user's answer.
+struct PermissionAsked {
+    tab: u64,
+    args: ICoreWebView2PermissionRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+    site: String,
+    name: &'static str,
+}
+
+thread_local! {
+    static PERMISSIONS_ASKED: RefCell<Vec<PermissionAsked>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What a site asks to do, as the question puts it.
+fn permission_question(name: &str) -> &'static str {
+    match name {
+        "camera" => "use your camera",
+        "microphone" => "use your microphone",
+        "files" => "edit files and folders you pick",
+        "location" => "know your location",
+        "notifications" => "show notifications",
+        "clipboard" => "read your clipboard",
+        "fonts" => "see your installed fonts",
+        "screens" => "see how your screens are arranged",
+        "sensors" => "use motion and light sensors",
+        _ => "download several files at once",
+    }
+}
+
+/// Asks about waiting permission requests (on `PERMISSION_TIMER`, outside WebView2's
+/// event). Answers in ordinary tabs are remembered for the site; isolated tabs leave
+/// nothing behind, so there they last only for that request.
+pub fn ask_permissions() {
+    crate::window::kill_timer(crate::window::PERMISSION_TIMER);
+    let waiting = PERMISSIONS_ASKED.with(|asked| std::mem::take(&mut *asked.borrow_mut()));
+    for request in waiting {
+        let isolated = state::with(|browser| {
+            browser
+                .tabs
+                .iter()
+                .any(|tab| tab.id == request.tab && tab.jar.is_some())
+        })
+        .unwrap_or(true);
+        // Asked twice at once (two frames, say): the first answer counts for both.
+        let known = state::with(|browser| {
+            browser
+                .config
+                .privacy
+                .permission_answer(&request.site, request.name)
+        })
+        .flatten();
+        let allowed = known.unwrap_or_else(|| {
+            let mut text = format!(
+                "Allow {} to {}?",
+                request.site,
+                permission_question(request.name)
+            );
+            text.push_str(if isolated {
+                "\n\nIn an isolated tab, the answer is not remembered."
+            } else {
+                "\n\nStill remembers the answer for this site. The menu's Site exceptions can undo it."
+            });
+            let answer = unsafe {
+                MessageBoxW(
+                    Some(crate::window::hwnd()),
+                    &HSTRING::from(text),
+                    w!("Permission"),
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+                )
+            };
+            let allowed = answer == IDYES;
+            if !isolated {
+                browser::remember_permission(&request.site, request.name, Some(allowed));
+            }
+            allowed
+        });
+        unsafe {
+            let _ = request.args.SetState(if allowed {
+                COREWEBVIEW2_PERMISSION_STATE_ALLOW
+            } else {
+                COREWEBVIEW2_PERMISSION_STATE_DENY
+            });
+            let _ = request.deferral.Complete();
+        }
     }
 }
 
@@ -1143,12 +1440,12 @@ fn permission_name(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static str> {
     })
 }
 
-/// Runs a script in a page without waiting for its result.
+/// Runs a script in a page without waiting for its result. Not with `ExecuteScript`:
+/// WebView2 runs those as if the user had acted on the page, which would let it start
+/// sound and open pop-ups on its own after every load.
 pub fn run_script(core: &ICoreWebView2, script: &str) {
-    let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
-    unsafe {
-        let _ = core.ExecuteScript(&HSTRING::from(script), &done);
-    }
+    let params = serde_json::json!({ "expression": script, "userGesture": false });
+    devtools(core, "Runtime.evaluate", params, |_, _| {});
 }
 
 fn add_script(core: &ICoreWebView2, script: &str) -> windows::core::Result<()> {
@@ -1168,12 +1465,31 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
     let controller = &view.controller;
     let core = &view.core;
     unsafe {
-        // What a new view shows before its page paints, so it never flashes white.
+        // What a new view shows before its page paints, so it never flashes white. Once
+        // a page has loaded, white, as in other browsers: a page that paints no
+        // background of its own expects white behind its text. Sites with a dark theme
+        // use it (they are told Still is dark) and paint it themselves.
         if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
             let _ = controller2.SetDefaultBackgroundColor(background);
+            let core2: ICoreWebView2_2 = core.cast()?;
+            let mut loaded_token = 0;
+            core2.add_DOMContentLoaded(
+                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                    let white = COREWEBVIEW2_COLOR {
+                        A: 255,
+                        R: 255,
+                        G: 255,
+                        B: 255,
+                    };
+                    let _ = controller2.SetDefaultBackgroundColor(white);
+                    Ok(())
+                })),
+                &mut loaded_token,
+            )?;
         }
 
         as_edge(core);
+        fingerprint(core);
         set_color_scheme(core);
 
         let settings = core.Settings()?;
@@ -1202,15 +1518,17 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         profile6.SetIsGeneralAutofillEnabled(false)?;
 
         add_script(core, CONSENT_SCRIPT)?;
+        // YouTube opens straight in its dark theme (see youtube.js).
+        add_script(core, YOUTUBE_SCRIPT)?;
+        // The player's previous, next and seeking (see media.js).
+        add_script(
+            core,
+            &MEDIA_SCRIPT.replace("STILL_MEDIA_EVENT", media_event()),
+        )?;
+        crate::keep::restore(core, tab);
         sweep_if_pending(core);
         if state::with(|browser| browser.config.privacy.no_cross_site_referrer).unwrap_or(false) {
             add_script(core, REFERRER_SCRIPT)?;
-        }
-        // YouTube's video ads come from its own servers and some sites re-insert ads, so
-        // the request blocker cannot stop them; these scripts remove or hide them instead.
-        if blocking {
-            add_script(core, YOUTUBE_SCRIPT)?;
-            add_script(core, COSMETIC_SCRIPT)?;
         }
 
         // Tabs only show web pages; anything else is refused.
@@ -1235,7 +1553,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                         if redirected.as_bool() {
                             // A hop such as a tracker's redirect: its storage is
                             // cleared once no tab shows its site.
-                            stored(crate::blocker::site_of(&url), Stored::Origin(url.origin()));
+                            stored(crate::site::site_of(&url), Stored::Origin(url.origin()));
                         }
                         upgrade_started(tab, &url, navigation);
                         let clean = browser::without_tracking(&url);
@@ -1287,7 +1605,11 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                     if success.as_bool() {
                         read_brands(&sender);
                         if let Some(url) = source(&sender) {
-                            stored(crate::blocker::site_of(&url), Stored::Origin(url.origin()));
+                            let site = crate::site::site_of(&url);
+                            if crate::keep::is_kept(&site) {
+                                crate::keep::save(&sender, tab, || {});
+                            }
+                            stored(site, Stored::Origin(url.origin()));
                         }
                     }
                 }
@@ -1325,8 +1647,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
             &mut token,
         )?;
 
-        // With blocking on, ad frames are cancelled before their document or
-        // subresources load.
+        // Frames from other sites store under the page's site (see `frame_storage`).
         core.add_FrameNavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else {
@@ -1335,11 +1656,8 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 let Some(url) = read_uri(|raw| args.Uri(raw)) else {
                     return Ok(());
                 };
-                let blocking = state::with(|browser| browser.blocking()).unwrap_or(true);
-                if blocking && crate::blocker::should_block_parsed(&url) {
-                    args.SetCancel(true)?;
-                } else if let Some(page) = sender.as_ref().and_then(source) {
-                    stored(crate::blocker::site_of(&page), frame_storage(&url, &page));
+                if let Some(page) = sender.as_ref().and_then(source) {
+                    stored(crate::site::site_of(&page), frame_storage(&url, &page));
                 }
                 Ok(())
             })),
@@ -1464,26 +1782,54 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
             &mut token,
         )?;
 
-        // Permissions chosen in the settings menu are refused without asking; WebView2
-        // asks for the rest, and an answer lasts until Still closes.
+        // Permissions chosen in the settings menu are refused without asking. For the
+        // rest Still asks, and remembers the answer for the site (see `ask_permissions`).
         core.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
-                if let Some(args) = args {
-                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-                    args.PermissionKind(&mut kind)?;
-                    let refused = permission_name(kind).is_some_and(|name| {
-                        state::with(|browser| {
-                            browser
-                                .config
-                                .privacy
-                                .refused_permissions
-                                .iter()
-                                .any(|refused| refused == name)
-                        })
-                        .unwrap_or(true)
-                    });
-                    if refused {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                let Some(name) = permission_name(kind) else {
+                    return Ok(());
+                };
+                let site = read_uri(|raw| args.Uri(raw))
+                    .map(|url| crate::site::site_of(&url))
+                    .unwrap_or_default();
+                let answer = state::with(|browser| {
+                    let privacy = &browser.config.privacy;
+                    if privacy
+                        .refused_permissions
+                        .iter()
+                        .any(|refused| refused == name)
+                    {
+                        return Some(false);
+                    }
+                    privacy.permission_answer(&site, name)
+                })
+                .unwrap_or(Some(false));
+                match answer {
+                    Some(allowed) => args.SetState(if allowed {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    })?,
+                    None if site.is_empty() => {
                         args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                    }
+                    None => {
+                        let deferral = args.GetDeferral()?;
+                        PERMISSIONS_ASKED.with(|asked| {
+                            asked.borrow_mut().push(PermissionAsked {
+                                tab,
+                                args,
+                                deferral,
+                                site,
+                                name,
+                            });
+                        });
+                        crate::window::set_timer(crate::window::PERMISSION_TIMER, 1);
                     }
                 }
                 Ok(())
@@ -1529,18 +1875,10 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
             &mut token,
         )?;
 
-        // The top-level site is read once per navigation, not once per request.
-        let top_site: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
-        let source_site = top_site.clone();
         core.add_SourceChanged(
             &SourceChangedEventHandler::create(Box::new(move |sender, _| {
                 if let Some(sender) = sender {
-                    let url = read_uri(|raw| sender.Source(raw));
-                    *source_site.borrow_mut() = url
-                        .as_ref()
-                        .map(crate::blocker::site_of)
-                        .unwrap_or_default();
-                    if let Some(url) = url {
+                    if let Some(url) = read_uri(|raw| sender.Source(raw)) {
                         browser::address_changed(tab, &url);
                     }
                 }
@@ -1548,40 +1886,6 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
             })),
             &mut token,
         )?;
-
-        let core2: ICoreWebView2_2 = core.cast()?;
-        let response_environment = core2.Environment()?;
-        let cookie_header = HSTRING::from("Cookie");
-        let blocked_reason = HSTRING::from("Blocked by Still");
-        let blocked_headers =
-            HSTRING::from("Cache-Control: no-store\r\nContent-Type: text/plain\r\n");
-        core.add_WebResourceRequested(
-            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
-                let Some(args) = args else {
-                    return Ok(());
-                };
-                let request = args.Request()?;
-                let Some(request_url) = read_uri(|raw| request.Uri(raw)) else {
-                    return Ok(());
-                };
-                if crate::blocker::should_block_parsed(&request_url) {
-                    let response = response_environment.CreateWebResourceResponse(
-                        None,
-                        204,
-                        &blocked_reason,
-                        &blocked_headers,
-                    )?;
-                    args.SetResponse(&response)?;
-                } else if crate::blocker::is_third_party_to(&request_url, &top_site.borrow()) {
-                    let _ = request.Headers()?.RemoveHeader(&cookie_header);
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        if blocking {
-            set_request_filters(core, true)?;
-        }
     }
     Ok(())
 }
@@ -1596,8 +1900,7 @@ pub fn apply_optional_protections(core: &ICoreWebView2, ad_tracker_blocking: boo
                 COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
             } else {
                 COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE
-            })?;
-            set_request_filters(core, ad_tracker_blocking)
+            })
         }
     })();
     if let Err(error) = result {

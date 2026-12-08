@@ -8,14 +8,14 @@ through a visual studio that remains unloaded during normal browsing.
 
 - Windows desktop shell in Rust on Win32 and WebView2, with no framework.
 - Native toolbar with readable controls and compact tabs; native window frame without a title bar.
-- Address/search field using the configured engine (local SearXNG by default); an empty tab runs no web engine.
+- Address/search field using the chosen engine (DuckDuckGo by default, optionally a self-hosted SearXNG first); an empty tab runs no web engine.
 - Tab creation, activation, and closing.
 - Count-, time-, and OS-memory-pressure-based tab unloading.
 - Theme with one fixed base palette and sleep behavior.
 - Lazy visual controls with live preview, reset, native validation, and immediate
   application after saving.
-- Temporary profile cleanup, strict tracking prevention, compact request blocking,
-  outgoing third-party-cookie stripping, sign-in popups as connected tabs, downloads
+- Temporary profile cleanup, strict tracking prevention, uBlock Origin Lite,
+  third-party cookie blocking, sign-in popups as connected tabs, downloads
   to the Downloads folder with no kept history, and disabled
   autofill/password saving/extensions.
 - No history UI, accounts, sync, AI, feeds, recommendations, telemetry, password
@@ -23,7 +23,8 @@ through a visual studio that remains unloaded during normal browsing.
 
 ## Deliberately excluded
 
-- Persistent bookmarks, downloads, sessions, form data, or crash restoration.
+- Persistent downloads history, sessions, form data, or crash restoration. (Bookmarks
+  and chosen sites' sign-ins are kept, see PRIVACY.md.)
 - A large EasyList-style ruleset loaded into every session.
 - Linux/macOS packages in the Windows 1.0 release.
 - Arbitrary page CSS or executable customization.
