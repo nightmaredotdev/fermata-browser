@@ -52,6 +52,7 @@ mod native {
     use super::{display_url, tab_title, HEIGHT};
     use crate::{
         browser::{self, Action},
+        customization::{CustomizationConfig, SEARCH_ENGINES},
         state::{self, TabDto},
         window,
     };
@@ -69,8 +70,8 @@ mod native {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
-        TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_SHIFT,
-        VK_UP,
+        TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_RETURN,
+        VK_SHIFT, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -100,6 +101,8 @@ mod native {
         static PENDING_TOAST: RefCell<Option<String>> = const { RefCell::new(None) };
         /// Set when a key press in the address box was handled, so its character is dropped.
         static SUPPRESS_CHAR: Cell<bool> = const { Cell::new(false) };
+        /// Set while Still itself changes the address box's text: no suggestions.
+        static SETTING_TEXT: Cell<bool> = const { Cell::new(false) };
         /// The picture-in-picture tab and where its sound controls are in its strip.
         static PIP_SOUND: Cell<Option<(u64, SoundZones)>> = const { Cell::new(None) };
         /// Set once typing has asked for the engine to warm up, until the box is left.
@@ -161,12 +164,13 @@ mod native {
         Close,
     }
 
-    /// The address box finds in the page and searches this session's history too.
+    /// The address box also finds in the page, and searches the history, bookmarks
+    /// and downloads (see `lists`).
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Mode {
         Address,
         Find,
-        History,
+        List(crate::lists::Kind),
     }
 
     struct Ui {
@@ -286,7 +290,7 @@ mod native {
     fn zoom_label(ui: &Ui) -> Option<String> {
         match ui.mode {
             Mode::Find => ui.find_label.clone(),
-            Mode::History => None,
+            Mode::List(_) => None,
             Mode::Address => {
                 let percent = ui.tabs.iter().find(|tab| tab.active)?.zoom_percent;
                 (percent != 100).then(|| format!("{percent}%"))
@@ -572,7 +576,7 @@ mod native {
 
     /// Draws the picture-in-picture window's strip like the active tab: its dot (hollow
     /// while loading) and title, which hides when the window is too narrow for it.
-    pub fn paint_pip_strip(dc: HDC, strip: RECT, flash: Option<String>, dpi: u32) {
+    pub fn paint_pip_strip(dc: HDC, strip: RECT, label_text: Option<String>, dpi: u32) {
         let palette = DARK;
         let background = palette.active_tab;
         let s = |value: f64| px(dpi, value);
@@ -615,7 +619,7 @@ mod native {
             if label.right - label.left >= s(40.0) {
                 let previous = SelectObject(dc, ui.tab_font.into());
                 SetBkMode(dc, TRANSPARENT);
-                let title = flash.as_deref().unwrap_or(tab_title(&tab));
+                let title = label_text.as_deref().unwrap_or(tab_title(&tab));
                 text(dc, title, label, palette.ink);
                 SelectObject(dc, previous);
             }
@@ -626,14 +630,38 @@ mod native {
     #[derive(Clone, Copy, Default)]
     pub struct PlayerZones {
         pub play: RECT,
+        pub previous: RECT,
+        pub next: RECT,
+        pub progress: RECT,
         pub slider: RECT,
         pub label: RECT,
     }
 
+    /// A time as the player shows it: 3:07, or 1:02:09.
+    fn clock(seconds: f64) -> String {
+        let total = seconds.max(0.0) as u64;
+        let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60);
+        if hours > 0 {
+            format!("{hours}:{minutes:02}:{seconds:02}")
+        } else {
+            format!("{minutes}:{seconds:02}")
+        }
+    }
+
+    /// What the picture-in-picture player shows besides the tab.
+    pub struct PlayerView<'a> {
+        pub volume: Option<u32>,
+        pub now: Option<&'a crate::privacy::NowPlaying>,
+        /// Where the progress bar is being dragged to (0 to 1).
+        pub seeking: Option<f64>,
+    }
+
     /// Draws the picture-in-picture player shown instead of a page with sound when the
-    /// window is short: a round play or pause button, the volume as a slider, and the
-    /// level (or "Muted"), which mutes when clicked.
-    pub fn paint_pip_player(dc: HDC, area: RECT, volume: Option<u32>, dpi: u32) -> PlayerZones {
+    /// window is short (the strip above it shows the title): the artist and the site,
+    /// a progress bar that seeks, previous / play or pause / next (previous and next when the page
+    /// has them), the volume as a slider, and the level (or "Muted"), which mutes when
+    /// clicked.
+    pub fn paint_pip_player(dc: HDC, area: RECT, view: PlayerView, dpi: u32) -> PlayerZones {
         let palette = DARK;
         let s = |value: f64| px(dpi, value);
         let background = palette.shell;
@@ -649,11 +677,167 @@ mod native {
         let Some(tab) = tab else {
             return PlayerZones::default();
         };
+        let now = view.now.cloned().unwrap_or_default();
         with(|ui| unsafe {
-            let center_y = (area.top + area.bottom) / 2;
-            // The play or pause button.
+            SetBkMode(dc, TRANSPARENT);
+            let pad = s(10.0);
+            let left = area.left + pad;
+            let right = area.right - pad;
+            let column = |top: i32, height: i32| RECT {
+                left,
+                right,
+                top,
+                bottom: top + height,
+            };
+            let top = (area.top + area.bottom) / 2 - s(42.0);
+
+            // The artist and the site.
+            let site = url::Url::parse(&tab.url)
+                .ok()
+                .and_then(|url| {
+                    url.host_str()
+                        .map(|host| host.trim_start_matches("www.").to_owned())
+                })
+                .unwrap_or_default();
+            let subtitle = [now.artist.trim(), site.as_str()]
+                .iter()
+                .filter(|part| !part.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join("  \u{b7}  ");
+            let previous_font = SelectObject(dc, ui.toast_font.into());
+            text(dc, &subtitle, column(top, s(16.0)), palette.muted);
+
+            // The progress bar, with the time played and the length.
+            let row = top + s(34.0);
+            let mut progress = RECT::default();
+            match (now.position, now.duration) {
+                (Some(position), Some(duration)) if duration > 0.0 => {
+                    let fraction = view.seeking.unwrap_or(position / duration).clamp(0.0, 1.0);
+                    let times = s(42.0);
+                    let played = RECT {
+                        right: left + times,
+                        ..column(row - s(8.0), s(16.0))
+                    };
+                    let length = RECT {
+                        left: right - times,
+                        ..column(row - s(8.0), s(16.0))
+                    };
+                    text(dc, &clock(fraction * duration), played, palette.muted);
+                    let mut length_text = wide(&clock(duration));
+                    let mut length_rect = length;
+                    SetTextColor(dc, color(palette.muted));
+                    DrawTextW(
+                        dc,
+                        &mut length_text,
+                        &mut length_rect,
+                        DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX,
+                    );
+                    let track = RECT {
+                        left: played.right + s(4.0),
+                        right: length.left - s(4.0),
+                        top: row - s(2.0),
+                        bottom: row + s(2.0),
+                    };
+                    if track.right > track.left {
+                        rounded(ui, dc, track, s(2.0), palette.active_tab, None, background);
+                        let to = track.left + ((track.right - track.left) as f64 * fraction) as i32;
+                        let filled = RECT {
+                            right: to.max(track.left + s(4.0)),
+                            ..track
+                        };
+                        rounded(ui, dc, filled, s(2.0), palette.ink, None, background);
+                        circle(ui, dc, to, row, s(10.0), palette.ink, None, background);
+                        progress = RECT {
+                            top: row - s(9.0),
+                            bottom: row + s(9.0),
+                            ..track
+                        };
+                    }
+                }
+                (Some(_), None) => {
+                    text(dc, "Live", column(row - s(8.0), s(16.0)), palette.muted);
+                }
+                _ => {}
+            }
+            SelectObject(dc, previous_font);
+
+            // Previous, play or pause, next. Previous and next keep their places (so
+            // play does not move under the pointer), dimmed when the page has none.
+            let center_y = top + s(69.0);
+            let ink = color(palette.ink);
+            let dim = color(palette.faint);
+            let brush = CreateSolidBrush(ink);
+            let dim_brush = CreateSolidBrush(dim);
+            let pen = CreatePen(PS_SOLID, 1, ink);
+            let dim_pen = CreatePen(PS_SOLID, 1, dim);
+            let previous_pen = SelectObject(dc, pen.into());
+            let previous_brush = SelectObject(dc, brush.into());
+            // A triangle pointing right (or left), `size` tall, centred on `x`.
+            let triangle = |x: i32, size: i32, forward: bool| {
+                let (back, tip) = if forward {
+                    (x - size / 2, x + size / 2)
+                } else {
+                    (x + size / 2, x - size / 2)
+                };
+                let _ = Polygon(
+                    dc,
+                    &[
+                        POINT {
+                            x: back,
+                            y: center_y - size / 2,
+                        },
+                        POINT {
+                            x: tip,
+                            y: center_y,
+                        },
+                        POINT {
+                            x: back,
+                            y: center_y + size / 2,
+                        },
+                    ],
+                );
+            };
+            let bar = |x: i32, brush: HBRUSH| {
+                let rect = RECT {
+                    left: x,
+                    right: x + s(2.5),
+                    top: center_y - s(5.5),
+                    bottom: center_y + s(5.5),
+                };
+                FillRect(dc, &rect, brush);
+            };
+            let zone = |x: i32, size: i32| RECT {
+                left: x - size / 2,
+                right: x + size / 2,
+                top: center_y - size / 2,
+                bottom: center_y + size / 2,
+            };
+            // Draws previous or next in its color; its zone only when the page has it.
+            let skip = |center: i32, forward: bool, offered: bool| {
+                let brush = if offered { brush } else { dim_brush };
+                SelectObject(dc, if offered { pen } else { dim_pen }.into());
+                SelectObject(dc, brush.into());
+                if forward {
+                    triangle(center - s(1.0), s(11.0), true);
+                    bar(center + s(4.0), brush);
+                } else {
+                    bar(center - s(6.0), brush);
+                    triangle(center + s(1.0), s(11.0), false);
+                }
+                SelectObject(dc, pen.into());
+                SelectObject(dc, brush.into());
+                if offered {
+                    zone(center, s(26.0))
+                } else {
+                    RECT::default()
+                }
+            };
+            let first = left + s(13.0);
+            let previous = skip(first, false, now.handles("previoustrack"));
             let size = s(30.0);
-            let center_x = area.left + s(10.0) + size / 2;
+            let center_x = first + s(16.0) + size / 2;
+            SelectObject(dc, brush.into());
             circle(
                 ui,
                 dc,
@@ -664,87 +848,69 @@ mod native {
                 None,
                 background,
             );
-            let brush = CreateSolidBrush(color(palette.ink));
-            if tab.paused {
-                let pen = CreatePen(PS_SOLID, 1, color(palette.ink));
-                let previous_pen = SelectObject(dc, pen.into());
-                let previous_brush = SelectObject(dc, brush.into());
-                let points = [
-                    POINT {
-                        x: center_x - s(4.0),
-                        y: center_y - s(6.0),
-                    },
-                    POINT {
-                        x: center_x + s(6.0),
-                        y: center_y,
-                    },
-                    POINT {
-                        x: center_x - s(4.0),
-                        y: center_y + s(6.0),
-                    },
-                ];
-                let _ = Polygon(dc, &points);
-                SelectObject(dc, previous_brush);
-                SelectObject(dc, previous_pen);
-                let _ = DeleteObject(pen.into());
+            SelectObject(dc, brush.into());
+            let paused = view.now.map_or(tab.paused, |now| !now.playing);
+            if paused {
+                triangle(center_x + s(1.0), s(12.0), true);
             } else {
-                for left in [center_x - s(5.0), center_x + s(1.5)] {
-                    let bar = RECT {
-                        left,
-                        right: left + s(3.5),
+                for bar_left in [center_x - s(5.0), center_x + s(1.5)] {
+                    let rect = RECT {
+                        left: bar_left,
+                        right: bar_left + s(3.5),
                         top: center_y - s(6.0),
                         bottom: center_y + s(6.0),
                     };
-                    FillRect(dc, &bar, brush);
+                    FillRect(dc, &rect, brush);
                 }
             }
-            let _ = DeleteObject(brush.into());
-            let play = RECT {
-                left: center_x - size / 2,
-                right: center_x + size / 2,
-                top: center_y - size / 2,
-                bottom: center_y + size / 2,
-            };
-            // The level, or "Muted".
+            let play = zone(center_x, size);
+            let next_center = play.right + s(6.0) + s(9.0);
+            let next = skip(next_center, true, now.handles("nexttrack"));
+            let x = next_center + s(16.0);
+            SelectObject(dc, previous_brush);
+            SelectObject(dc, previous_pen);
+            for object in [pen, dim_pen] {
+                let _ = DeleteObject(object.into());
+            }
+            for object in [brush, dim_brush] {
+                let _ = DeleteObject(object.into());
+            }
+
+            // The level, or "Muted", and the volume slider.
             let label = RECT {
-                left: area.right - s(54.0),
-                right: area.right - s(8.0),
+                left: right - s(46.0),
+                right,
                 top: center_y - s(12.0),
                 bottom: center_y + s(12.0),
             };
-            let previous = SelectObject(dc, ui.tab_font.into());
-            SetBkMode(dc, TRANSPARENT);
+            let previous_font = SelectObject(dc, ui.tab_font.into());
             let level = if tab.muted {
                 "Muted".to_owned()
             } else {
-                volume.map_or_else(|| "…".to_owned(), |volume| format!("{volume}%"))
+                view.volume
+                    .map_or_else(|| "\u{2026}".to_owned(), |volume| format!("{volume}%"))
             };
-            text(
-                dc,
-                &level,
-                label,
-                if tab.muted {
-                    palette.faint
-                } else {
-                    palette.muted
-                },
-            );
-            SelectObject(dc, previous);
-            // The volume slider.
+            let level_ink = if tab.muted {
+                palette.faint
+            } else {
+                palette.muted
+            };
+            text(dc, &level, label, level_ink);
+            SelectObject(dc, previous_font);
             let track = RECT {
-                left: play.right + s(14.0),
-                right: label.left - s(12.0),
+                left: x + s(12.0),
+                right: label.left - s(10.0),
                 top: center_y - s(2.0),
                 bottom: center_y + s(2.0),
             };
-            if track.right > track.left {
+            if track.right - track.left > s(24.0) {
                 let ink = if tab.muted {
                     palette.faint
                 } else {
                     palette.ink
                 };
                 rounded(ui, dc, track, s(2.0), palette.active_tab, None, background);
-                if let Some(volume) = volume {
+                if let Some(volume) = view.volume {
                     let filled_to =
                         track.left + (track.right - track.left) * volume.min(100) as i32 / 100;
                     let filled = RECT {
@@ -757,6 +923,9 @@ mod native {
             }
             PlayerZones {
                 play,
+                previous,
+                next,
+                progress,
                 slider: RECT {
                     top: center_y - s(12.0),
                     bottom: center_y + s(12.0),
@@ -796,9 +965,24 @@ mod native {
         post_with(WM_MODE, 1);
     }
 
-    /// Turns the address box into a search through this session's history.
-    pub fn start_history() {
-        post_with(WM_MODE, 2);
+    /// Turns the address box into a search through the history, bookmarks or
+    /// downloads.
+    pub fn start_list(kind: crate::lists::Kind) {
+        post_with(
+            WM_MODE,
+            match kind {
+                crate::lists::Kind::Bookmarks => 3,
+                crate::lists::Kind::Downloads => 4,
+                _ => 2,
+            },
+        );
+    }
+
+    /// Turns the address box back after a list entry was opened with the mouse.
+    pub fn leave_list() {
+        unsafe {
+            leave_mode();
+        }
     }
 
     fn post_with(message: u32, value: usize) {
@@ -1199,13 +1383,21 @@ mod native {
                         if let Some((mode, edit)) = with(|ui| (ui.mode, ui.edit)) {
                             match mode {
                                 Mode::Find => crate::find::search(&edit_text(edit)),
-                                Mode::History => browser::history_filter(&edit_text(edit)),
-                                Mode::Address => {}
+                                Mode::List(kind) => crate::lists::filter(kind, &edit_text(edit)),
+                                // Only what the user types, not addresses Still shows.
+                                Mode::Address
+                                    if !SETTING_TEXT.get()
+                                        && with(|ui| ui.focused).unwrap_or(false) =>
+                                {
+                                    crate::lists::suggest(&edit_text(edit));
+                                }
+                                Mode::Address => crate::lists::close_suggestions(),
                             }
                         }
                     }
                     EN_KILLFOCUS => {
                         with(|ui| ui.focused = false);
+                        crate::lists::close_suggestions();
                         leave_mode();
                         restore_address();
                         // Leaving the box without opening a page drops the warmed-up view.
@@ -1325,10 +1517,11 @@ mod native {
                 return LRESULT(0);
             }
             WM_MODE => {
-                let mode = if wparam.0 == 1 {
-                    Mode::Find
-                } else {
-                    Mode::History
+                let mode = match wparam.0 {
+                    1 => Mode::Find,
+                    3 => Mode::List(crate::lists::Kind::Bookmarks),
+                    4 => Mode::List(crate::lists::Kind::Downloads),
+                    _ => Mode::List(crate::lists::Kind::History),
                 };
                 enter_mode(mode);
                 return LRESULT(0);
@@ -1574,24 +1767,25 @@ mod native {
             let _ = SetFocus(Some(edit));
             return;
         }
-        if previous == Mode::Find {
-            crate::find::stop();
-        } else if previous == Mode::History {
-            browser::history_close();
+        match previous {
+            Mode::Find => crate::find::stop(),
+            Mode::List(_) => crate::lists::close(),
+            Mode::Address => {}
         }
         set_cue(
             edit,
-            if mode == Mode::Find {
-                "Find in page"
-            } else {
-                "Search this session's history"
+            match mode {
+                Mode::Find => "Find in page",
+                Mode::List(crate::lists::Kind::Bookmarks) => "Search bookmarks",
+                Mode::List(crate::lists::Kind::Downloads) => "Search this session's downloads",
+                _ => "Search this session's history",
             },
         );
         set_edit_text(edit, "");
         let _ = SetFocus(Some(edit));
         place_edit();
-        if mode == Mode::History {
-            browser::history_filter("");
+        if let Mode::List(kind) = mode {
+            crate::lists::filter(kind, "");
         }
         if let Some(toolbar) = hwnd_of(&TOOLBAR) {
             invalidate(toolbar);
@@ -1607,7 +1801,7 @@ mod native {
         };
         match previous {
             Mode::Find => crate::find::stop(),
-            Mode::History => browser::history_close(),
+            Mode::List(_) => crate::lists::close(),
             Mode::Address => return,
         }
         set_cue(edit, "Search");
@@ -1652,7 +1846,9 @@ mod native {
 
     unsafe fn set_edit_text(edit: HWND, text: &str) {
         if edit_text(edit) != text {
+            SETTING_TEXT.set(true);
             let _ = SetWindowTextW(edit, &HSTRING::from(text));
+            SETTING_TEXT.set(false);
         }
     }
 
@@ -1712,19 +1908,27 @@ mod native {
             browser::run(Action::FocusPage);
         } else if mode == Mode::Find && key == u32::from(VK_RETURN.0) {
             crate::find::step(!shift);
-        } else if mode == Mode::History && key == u32::from(VK_RETURN.0) {
-            browser::history_open();
-            leave_mode();
-        } else if mode == Mode::History
+        } else if matches!(mode, Mode::List(_)) && key == u32::from(VK_RETURN.0) {
+            if crate::lists::open(shift) {
+                leave_mode();
+            }
+        } else if matches!(mode, Mode::List(_)) && shift && key == u32::from(VK_DELETE.0) {
+            crate::lists::remove();
+        } else if (matches!(mode, Mode::List(_)) || crate::lists::suggesting())
             && (key == u32::from(VK_UP.0) || key == u32::from(VK_DOWN.0))
         {
-            browser::history_move(if key == u32::from(VK_UP.0) { -1 } else { 1 });
+            crate::lists::move_mark(if key == u32::from(VK_UP.0) { -1 } else { 1 });
         } else if ctrl && key == u32::from(VK_RETURN.0) {
             // Ctrl+Enter: a quick look in the picture-in-picture window.
             browser::run(Action::QuickLook(edit_text(edit)));
             restore_address();
         } else if key == u32::from(VK_RETURN.0) {
-            browser::run(Action::Navigate(edit_text(edit)));
+            let typed = crate::lists::marked_suggestion().unwrap_or_else(|| edit_text(edit));
+            crate::lists::close_suggestions();
+            browser::run(Action::Navigate(typed));
+        } else if key == u32::from(VK_ESCAPE.0) && crate::lists::suggesting() {
+            // The first Escape only closes the suggestions.
+            crate::lists::close_suggestions();
         } else if key == u32::from(VK_ESCAPE.0) {
             // Leaves the address box, restores the address and returns to the page.
             restore_address();
@@ -1811,6 +2015,158 @@ mod native {
     /// The settings menu: tabs kept in RAM, blocking, software rendering, the privacy
     /// switches and the permissions refused without asking. Each choice is saved and
     /// applied at once.
+    /// The settings menu's switches: id, label, and where each lives in the settings.
+    /// Where a switch lives in the settings.
+    pub(super) type Field = fn(&mut CustomizationConfig) -> &mut bool;
+    pub(super) const SWITCHES: [(usize, &str, Field); 11] = [
+        (31, "Block ads, trackers && third-party cookies", |config| {
+            &mut config.privacy.aggressive_ad_tracker_blocking
+        }),
+        (
+            43,
+            "Resist fingerprinting (UTC time zone, 4 cores)",
+            |config| &mut config.privacy.resist_fingerprinting,
+        ),
+        (32, "Software rendering (less RAM, more CPU)", |config| {
+            &mut config.performance.software_rendering
+        }),
+        (33, "Encrypted DNS (Quad9)", |config| {
+            &mut config.privacy.encrypted_dns
+        }),
+        (34, "Forget sites that are not open in a tab", |config| {
+            &mut config.privacy.forget_closed_sites
+        }),
+        (35, "JavaScript", |config| &mut config.webpage.javascript),
+        (40, "Right-click menu on pages", |config| {
+            &mut config.webpage.context_menu
+        }),
+        (36, "Strict HTTPS (refuse sites without it)", |config| {
+            &mut config.privacy.strict_https
+        }),
+        (38, "No referrer to other sites", |config| {
+            &mut config.privacy.no_cross_site_referrer
+        }),
+        (41, "Fall back when a service is down", |config| {
+            &mut config.privacy.fallbacks
+        }),
+        (39, "Hide from screenshots and screen sharing", |config| {
+            &mut config.privacy.hide_from_capture
+        }),
+    ];
+    // Menu items that are not switches.
+    const BOOKMARK_PAGE: usize = 100;
+    const BOOKMARKS: usize = 101;
+    const HISTORY: usize = 102;
+    const DOWNLOADS: usize = 103;
+    const KEEP_SITE: usize = 104;
+    const ENGINES: usize = 110;
+    const ALLOW_PLAIN_HTTP: usize = 105;
+    const SELF_HOSTED: usize = 106;
+    const EXCEPTIONS: usize = 200;
+    const EXCEPTIONS_MAX: usize = 500;
+    const IMPORT_BOOKMARKS: usize = 900;
+    const DEFAULT_BROWSER: usize = 901;
+    const UNREGISTER: usize = 902;
+
+    /// A per-site choice, listed under "Site exceptions" to be undone.
+    enum Exception {
+        KeptSignedIn(String),
+        PlainHttp(String),
+        /// Site, permission name, allowed.
+        Permission(String, String, bool),
+    }
+
+    impl Exception {
+        fn label(&self) -> String {
+            match self {
+                Exception::KeptSignedIn(site) => format!("{site}: kept signed in"),
+                Exception::PlainHttp(host) => format!("{host}: allowed without HTTPS"),
+                Exception::Permission(site, name, allowed) => {
+                    let label = crate::customization::PERMISSIONS
+                        .iter()
+                        .find(|(known, _, _)| known == name)
+                        .map_or(name.as_str(), |(_, label, _)| label);
+                    let answer = if *allowed { "allowed" } else { "refused" };
+                    format!("{site}: {label} {answer}")
+                }
+            }
+        }
+
+        fn site(&self) -> &str {
+            match self {
+                Exception::KeptSignedIn(site)
+                | Exception::PlainHttp(site)
+                | Exception::Permission(site, _, _) => site,
+            }
+        }
+    }
+
+    /// Every per-site choice, grouped by site.
+    fn site_exceptions(config: &CustomizationConfig) -> Vec<Exception> {
+        let privacy = &config.privacy;
+        let mut list: Vec<Exception> = privacy
+            .keep_signed_in
+            .iter()
+            .map(|site| Exception::KeptSignedIn(site.clone()))
+            .chain(
+                privacy
+                    .plain_http_sites
+                    .iter()
+                    .map(|host| Exception::PlainHttp(host.clone())),
+            )
+            .chain(privacy.site_permissions.iter().filter_map(|entry| {
+                let (site, name, allowed) = crate::customization::site_permission(entry)?;
+                Some(Exception::Permission(site.into(), name.into(), allowed))
+            }))
+            .collect();
+        list.sort_by(|a, b| a.site().cmp(b.site()));
+        list
+    }
+
+    /// Asks for an exported bookmarks file and adds its bookmarks.
+    unsafe fn import_bookmarks(owner: HWND) {
+        use windows::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
+        };
+        let mut file = vec![0u16; 1024];
+        let mut dialog = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: owner,
+            lpstrFilter: w!("Exported bookmarks (*.html)\0*.html;*.htm\0All files\0*.*\0"),
+            lpstrFile: windows::core::PWSTR(file.as_mut_ptr()),
+            nMaxFile: file.len() as u32,
+            lpstrTitle: w!("Import bookmarks exported from another browser"),
+            Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        if !GetOpenFileNameW(&mut dialog).as_bool() {
+            return;
+        }
+        let length = file
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(file.len());
+        let path = std::path::PathBuf::from(String::from_utf16_lossy(&file[..length]));
+        match crate::bookmarks::import(&path) {
+            Ok(0) => toast("Those bookmarks were all bookmarked already"),
+            Ok(1) => toast("Imported 1 bookmark"),
+            Ok(count) => toast(&format!("Imported {count} bookmarks")),
+            Err(error) => toast(&error),
+        }
+    }
+
+    /// Marks a setting changed from its default in the menu.
+    const CHANGED: &str = "  \u{2022}";
+
+    /// Whether a permission is refused without asking.
+    fn refuses(config: &CustomizationConfig, name: &str) -> bool {
+        config
+            .privacy
+            .refused_permissions
+            .iter()
+            .any(|refused| refused == name)
+    }
+
     unsafe fn show_settings_menu(hwnd: HWND) {
         let Some(mut config) = state::with(|browser| browser.config.clone()) else {
             return;
@@ -1820,9 +2176,13 @@ mod native {
         else {
             return;
         };
-        let (Ok(menu), Ok(live_tabs), Ok(permissions)) =
-            (CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu())
-        else {
+        let (Ok(menu), Ok(live_tabs), Ok(permissions), Ok(engines), Ok(exceptions_menu)) = (
+            CreatePopupMenu(),
+            CreatePopupMenu(),
+            CreatePopupMenu(),
+            CreatePopupMenu(),
+            CreatePopupMenu(),
+        ) else {
             return;
         };
         let item = |checked: bool| {
@@ -1832,14 +2192,26 @@ mod native {
                 MF_STRING
             }
         };
+        let mark = |changed: bool| if changed { CHANGED } else { "" };
+        let mut defaults = CustomizationConfig::default();
+
         let current = config.performance.max_live_tabs;
+        let default_count = defaults.performance.max_live_tabs;
         let mut counts = LIVE_TAB_PRESETS.to_vec();
         if !counts.contains(&current) {
             counts.push(current);
             counts.sort_unstable();
         }
         for count in counts {
-            let label = format!("{count} tab{}", if count == 1 { "" } else { "s" });
+            let label = format!(
+                "{count} tab{}{}",
+                if count == 1 { "" } else { "s" },
+                if count == default_count {
+                    " (default)"
+                } else {
+                    ""
+                }
+            );
             let _ = AppendMenuW(
                 live_tabs,
                 item(count == current),
@@ -1847,88 +2219,200 @@ mod native {
                 &HSTRING::from(label),
             );
         }
+        let live_tabs_changed = current != default_count;
+
+        let mut permissions_changed = false;
         for (index, (name, label, _)) in crate::customization::PERMISSIONS.iter().enumerate() {
-            let refused = config
-                .privacy
-                .refused_permissions
-                .iter()
-                .any(|refused| refused == name);
+            let refused = refuses(&config, name);
+            let changed = refused != refuses(&defaults, name);
+            permissions_changed |= changed;
             let _ = AppendMenuW(
                 permissions,
                 item(refused),
                 50 + index,
-                &HSTRING::from(*label),
+                &HSTRING::from(format!("{label}{}", mark(changed))),
             );
         }
-        let switches: [(bool, usize, PCWSTR); 11] = [
-            (
-                config.privacy.aggressive_ad_tracker_blocking,
-                31,
-                w!("Block ads, trackers && third-party cookies"),
-            ),
-            (
-                config.performance.software_rendering,
-                32,
-                w!("Software rendering (less RAM, more CPU)"),
-            ),
-            (
-                config.privacy.encrypted_dns,
-                33,
-                w!("Encrypted DNS (Quad9)"),
-            ),
-            (
-                config.privacy.forget_closed_sites,
-                34,
-                w!("Forget sites that are not open in a tab"),
-            ),
-            (config.webpage.javascript, 35, w!("JavaScript")),
-            (
-                config.webpage.context_menu,
-                40,
-                w!("Right-click menu on pages"),
-            ),
-            (
-                config.privacy.strict_https,
-                36,
-                w!("Strict HTTPS (refuse sites without it)"),
-            ),
-            (
-                config.privacy.webrtc_main_route_only,
-                37,
-                w!("WebRTC through the main route only (VPN)"),
-            ),
-            (
-                config.privacy.no_cross_site_referrer,
-                38,
-                w!("No referrer to other sites"),
-            ),
-            (
-                config.privacy.fallbacks,
-                41,
-                w!("Fall back when a service is down"),
-            ),
-            (
-                config.privacy.hide_from_capture,
-                39,
-                w!("Hide from screenshots and screen sharing"),
-            ),
-        ];
-        let _ = AppendMenuW(menu, MF_POPUP, live_tabs.0 as usize, w!("Tabs kept in RAM"));
+
+        // The page and the lists first, with their shortcuts.
+        let page = browser::active_page();
+        let shortcuts = &config.shortcuts;
+        let bookmarked = page
+            .as_ref()
+            .is_some_and(|(url, _, _)| crate::bookmarks::contains(url));
+        let page_flags = if page.is_some() {
+            MF_STRING
+        } else {
+            MF_STRING | MF_GRAYED
+        };
+        let _ = AppendMenuW(
+            menu,
+            page_flags | if bookmarked { MF_CHECKED } else { MF_STRING },
+            BOOKMARK_PAGE,
+            &HSTRING::from(format!("Bookmark this page\t{}", shortcuts.bookmark)),
+        );
+        for (id, label, combo) in [
+            (BOOKMARKS, "Bookmarks", &shortcuts.bookmarks),
+            (HISTORY, "History", &shortcuts.history),
+            (DOWNLOADS, "Downloads", &shortcuts.downloads),
+        ] {
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                id,
+                &HSTRING::from(format!("{label}\t{combo}")),
+            );
+        }
+        let active_site = browser::active_site();
+        if let Some(site) = &active_site {
+            let kept = config.privacy.keep_signed_in.contains(site);
+            let _ = AppendMenuW(
+                menu,
+                item(kept),
+                KEEP_SITE,
+                &HSTRING::from(format!("Keep {site} signed in")),
+            );
+        }
+        // Offered once strict HTTPS has refused the active page's host.
+        let plain_host = browser::active_host().filter(|host| {
+            config.privacy.strict_https
+                && (config.privacy.plain_http_sites.contains(host)
+                    || crate::privacy::refused_page(host).is_some())
+        });
+        if let Some(host) = &plain_host {
+            let _ = AppendMenuW(
+                menu,
+                item(config.privacy.plain_http_sites.contains(host)),
+                ALLOW_PLAIN_HTTP,
+                &HSTRING::from(format!("Allow {host} without HTTPS")),
+            );
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        for (index, (checked, id, label)) in switches.into_iter().enumerate() {
-            // A separator between the performance pair and the privacy switches.
-            if index == 2 {
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            live_tabs.0 as usize,
+            &HSTRING::from(format!("Tabs kept in RAM{}", mark(live_tabs_changed))),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        for (index, (id, label, field)) in SWITCHES.into_iter().enumerate() {
+            // A separator between blocking and rendering, and the privacy switches.
+            if index == 3 {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
-            let _ = AppendMenuW(menu, item(checked), id, label);
+            let on = *field(&mut config);
+            let changed = on != *field(&mut defaults);
+            let _ = AppendMenuW(
+                menu,
+                item(on),
+                id,
+                &HSTRING::from(format!("{label}{}", mark(changed))),
+            );
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
             MF_POPUP,
             permissions.0 as usize,
-            w!("Refuse without asking"),
+            &HSTRING::from(format!(
+                "Refuse without asking{}",
+                mark(permissions_changed)
+            )),
         );
+
+        let mut known_engine = false;
+        for (index, (name, template)) in SEARCH_ENGINES.iter().enumerate() {
+            let chosen = config.search_url == *template;
+            known_engine |= chosen;
+            let label = if index == 0 {
+                format!("{name} (default)")
+            } else {
+                (*name).to_owned()
+            };
+            let _ = AppendMenuW(
+                engines,
+                item(chosen),
+                ENGINES + index,
+                &HSTRING::from(label),
+            );
+        }
+        if !known_engine {
+            let _ = AppendMenuW(
+                engines,
+                MF_STRING | MF_CHECKED | MF_GRAYED,
+                0,
+                w!("Custom (set in preferences.json)"),
+            );
+        }
+        // A self-hosted engine (such as SearXNG) first; the one checked above takes over
+        // while it is down.
+        let self_hosted = url::Url::parse(&config.self_hosted_search_url.replace("%s", ""))
+            .ok()
+            .and_then(|url| {
+                let host = url.host_str()?.to_owned();
+                Some(
+                    url.port()
+                        .map_or(host.clone(), |port| format!("{host}:{port}")),
+                )
+            })
+            .unwrap_or_default();
+        let _ = AppendMenuW(engines, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            engines,
+            item(config.self_hosted_search),
+            SELF_HOSTED,
+            &HSTRING::from(format!("Self-hosted first ({self_hosted})")),
+        );
+        let search_changed = config.search_url != defaults.search_url
+            || config.self_hosted_search != defaults.self_hosted_search;
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            engines.0 as usize,
+            &HSTRING::from(format!("Search engine{}", mark(search_changed))),
+        );
+        let exceptions = site_exceptions(&config);
+        for (index, exception) in exceptions.iter().enumerate().take(EXCEPTIONS_MAX) {
+            let _ = AppendMenuW(
+                exceptions_menu,
+                MF_STRING | MF_CHECKED,
+                EXCEPTIONS + index,
+                &HSTRING::from(exception.label()),
+            );
+        }
+        let exceptions_flags = if exceptions.is_empty() {
+            MF_POPUP | MF_GRAYED
+        } else {
+            MF_POPUP
+        };
+        let _ = AppendMenuW(
+            menu,
+            exceptions_flags,
+            exceptions_menu.0 as usize,
+            w!("Site exceptions (click one to undo it)"),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            IMPORT_BOOKMARKS,
+            w!("Import bookmarks\u{2026}"),
+        );
+        let registered = crate::default_browser::is_registered();
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            DEFAULT_BROWSER,
+            w!("Set as default browser\u{2026}"),
+        );
+        if registered {
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                UNREGISTER,
+                w!("Remove Still from Windows' browsers"),
+            );
+        }
 
         let mut point = POINT {
             x: anchor.right,
@@ -1947,22 +2431,58 @@ mod native {
         .0 as usize;
         let _ = DestroyMenu(menu);
 
+        // What opens or does something rather than change a setting.
         match command {
-            11..=22 => config.performance.max_live_tabs = command - 10,
-            31 => {
-                config.privacy.aggressive_ad_tracker_blocking =
-                    !config.privacy.aggressive_ad_tracker_blocking
+            BOOKMARK_PAGE => return browser::toggle_bookmark(),
+            BOOKMARKS => return start_list(crate::lists::Kind::Bookmarks),
+            HISTORY => return start_list(crate::lists::Kind::History),
+            DOWNLOADS => return start_list(crate::lists::Kind::Downloads),
+            KEEP_SITE => {
+                if let Some(site) = active_site {
+                    browser::toggle_keep_signed_in(&site);
+                }
+                return;
             }
-            32 => config.performance.software_rendering = !config.performance.software_rendering,
-            33 => config.privacy.encrypted_dns = !config.privacy.encrypted_dns,
-            34 => config.privacy.forget_closed_sites = !config.privacy.forget_closed_sites,
-            35 => config.webpage.javascript = !config.webpage.javascript,
-            40 => config.webpage.context_menu = !config.webpage.context_menu,
-            36 => config.privacy.strict_https = !config.privacy.strict_https,
-            37 => config.privacy.webrtc_main_route_only = !config.privacy.webrtc_main_route_only,
-            38 => config.privacy.no_cross_site_referrer = !config.privacy.no_cross_site_referrer,
-            39 => config.privacy.hide_from_capture = !config.privacy.hide_from_capture,
-            41 => config.privacy.fallbacks = !config.privacy.fallbacks,
+            ALLOW_PLAIN_HTTP => {
+                if let Some(host) = plain_host {
+                    browser::toggle_plain_http(&host);
+                }
+                return;
+            }
+            IMPORT_BOOKMARKS => return import_bookmarks(root),
+            DEFAULT_BROWSER => {
+                if let Err(error) = crate::default_browser::register() {
+                    toast(&error);
+                }
+                return;
+            }
+            UNREGISTER => {
+                crate::default_browser::unregister();
+                return toast("Still is no longer offered as a browser in Windows");
+            }
+            _ => {}
+        }
+        if let Some(exception) = command
+            .checked_sub(EXCEPTIONS)
+            .filter(|index| *index < EXCEPTIONS_MAX)
+            .and_then(|index| exceptions.get(index))
+        {
+            return match exception {
+                Exception::KeptSignedIn(site) => browser::toggle_keep_signed_in(site),
+                Exception::PlainHttp(host) => browser::toggle_plain_http(host),
+                Exception::Permission(site, name, _) => {
+                    browser::remember_permission(site, name, None);
+                    toast(&format!("{site} will be asked again"));
+                }
+            };
+        }
+
+        match command {
+            SELF_HOSTED => config.self_hosted_search = !config.self_hosted_search,
+            11..=22 => config.performance.max_live_tabs = command - 10,
+            id if (ENGINES..ENGINES + SEARCH_ENGINES.len()).contains(&id) => {
+                config.search_url = SEARCH_ENGINES[id - ENGINES].1.to_owned();
+            }
             50..=69 => {
                 let Some((name, _, _)) = crate::customization::PERMISSIONS.get(command - 50) else {
                     return;
@@ -1974,7 +2494,14 @@ mod native {
                     refused.push((*name).to_owned());
                 }
             }
-            _ => return,
+            _ => {
+                let Some((_, _, field)) = SWITCHES.into_iter().find(|(id, _, _)| *id == command)
+                else {
+                    return;
+                };
+                let value = field(&mut config);
+                *value = !*value;
+            }
         }
         browser::run(Action::Preferences(Box::new(config)));
     }
@@ -2521,10 +3048,12 @@ mod native {
             .collect();
         let gap = s(6.0);
         let area = layout.tabs.right - layout.tabs.left;
-        // Tabs shrink to fit, down to just their dot; beyond that the strip scrolls.
+        // Tabs shrink to fit, down to their dot and a few letters of the title; beyond
+        // that the strip scrolls.
+        let letters = s(40.0);
         let natural: i32 = widths.iter().map(|width| width + gap).sum();
         if natural > area && !widths.is_empty() {
-            let fit = (area / widths.len() as i32 - gap).max(padding * 2 + s(7.0));
+            let fit = (area / widths.len() as i32 - gap).max(padding * 2 + s(15.0) + letters);
             for width in &mut widths {
                 *width = (*width).min(fit);
             }
@@ -2643,7 +3172,10 @@ mod native {
                 );
             }
             draw_dot(ui, dc, tab, center_x, center_y, dot, behind_dot, dpi);
-            let sound = tab.audible || tab.muted || tab.paused;
+            // A shrunk tab keeps its letters and drops the sound bars.
+            let room = rect.right - rect.left - padding * 2 - s(15.0);
+            let sound =
+                (tab.audible || tab.muted || tab.paused) && room >= s(SOUND_WIDTH) + letters;
             let zones = sound.then(|| draw_sound(dc, tab, center_x, rect, dot, dpi));
             let label = RECT {
                 left: rect.left + padding + s(15.0) + if sound { s(SOUND_WIDTH) } else { 0 },
@@ -2670,6 +3202,29 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::display_url;
+    use super::native::SWITCHES;
+    use crate::customization::CustomizationConfig;
+
+    #[test]
+    fn every_switch_has_its_own_id_and_field() {
+        let mut config = CustomizationConfig::default();
+        let mut ids: Vec<usize> = SWITCHES.iter().map(|(id, _, _)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), SWITCHES.len());
+        // Flipping one switch must change only that switch.
+        for (index, (_, label, field)) in SWITCHES.iter().enumerate() {
+            let value = field(&mut config);
+            *value = !*value;
+            for (other, (_, _, other_field)) in SWITCHES.iter().enumerate() {
+                let mut defaults = CustomizationConfig::default();
+                let differs = *other_field(&mut config) != *other_field(&mut defaults);
+                assert_eq!(differs, index == other, "{label}");
+            }
+            let value = field(&mut config);
+            *value = !*value;
+        }
+    }
 
     #[test]
     fn addresses_show_host_path_and_query() {

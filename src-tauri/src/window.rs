@@ -11,6 +11,7 @@ use windows::Win32::Graphics::Gdi::{
     InvalidateRect, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     PAINTSTRUCT,
 };
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
@@ -28,6 +29,8 @@ pub const UPGRADE_TIMER: usize = 5;
 pub const CLIPBOARD_TIMER: usize = 6;
 pub const DOWNLOAD_TIMER: usize = 7;
 pub const CYCLE_TIMER: usize = 8;
+pub const UBLOCK_TIMER: usize = 9;
+pub const PERMISSION_TIMER: usize = 10;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -139,6 +142,30 @@ pub fn show() {
     unsafe {
         let _ = ShowWindow(hwnd(), SW_SHOWNORMAL);
     }
+}
+
+/// Shows the window over the others, restored if it was minimized.
+pub fn bring_to_front() {
+    unsafe {
+        if IsIconic(hwnd()).as_bool() {
+            let _ = ShowWindow(hwnd(), SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd());
+    }
+}
+
+/// Marks a link sent by another start of Still (see `main`).
+pub const OPEN_LINK: usize = 0x5354_4C4C;
+
+/// A web address sent with `WM_COPYDATA`, if that is what the message carries.
+unsafe fn sent_link(lparam: LPARAM) -> Option<String> {
+    let data = (lparam.0 as *const COPYDATASTRUCT).as_ref()?;
+    if data.dwData != OPEN_LINK || data.lpData.is_null() || data.cbData > 64 * 1024 {
+        return None;
+    }
+    let units = std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2);
+    let text = String::from_utf16(units).ok()?;
+    crate::browser::web_link(&text)
 }
 
 pub fn run_loop() {
@@ -418,11 +445,22 @@ unsafe extern "system" fn window_proc(
                 CLIPBOARD_TIMER => crate::clipboard::clear(),
                 DOWNLOAD_TIMER => crate::privacy::ask_downloads(),
                 CYCLE_TIMER => browser::cycle_timer(),
+                UBLOCK_TIMER => crate::ublock::poll(),
+                PERMISSION_TIMER => crate::privacy::ask_permissions(),
                 _ => {}
             }
             return LRESULT(0);
         }
         WM_CLIPBOARDUPDATE => crate::clipboard::changed(),
+        WM_COPYDATA => {
+            return LRESULT(match sent_link(lparam) {
+                Some(link) => {
+                    browser::run(browser::Action::OpenLink(link));
+                    1
+                }
+                None => 0,
+            });
+        }
         WM_CLOSE => {
             browser::shutdown();
             return LRESULT(0);

@@ -4,11 +4,27 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Local SearXNG (see docs/CUSTOMIZATION.md). There is deliberately no fallback engine.
-pub const DEFAULT_SEARCH_URL: &str = "http://localhost:8080/search?q=%s";
+/// DuckDuckGo, as LibreWolf has it; the menu offers the others in `SEARCH_ENGINES`, and
+/// any engine can be set in preferences.json. A self-hosted engine (such as SearXNG)
+/// can go first, with the chosen one taking over while it is down.
+pub const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q=%s";
+/// The search engines the menu offers: name and address template.
+pub const SEARCH_ENGINES: &[(&str, &str)] = &[
+    ("DuckDuckGo", DEFAULT_SEARCH_URL),
+    ("Brave Search", "https://search.brave.com/search?q=%s"),
+    ("Startpage", "https://www.startpage.com/sp/search?query=%s"),
+    ("Mullvad Leta", "https://leta.mullvad.net/search?q=%s"),
+    ("Mojeek", "https://www.mojeek.com/search?q=%s"),
+];
+/// The fallback when the search engine and the fallback are the same service (both
+/// DuckDuckGo, by default), so one being down does not take the other with it.
+pub const SECOND_FALLBACK_SEARCH_URL: &str = "https://www.startpage.com/sp/search?query=%s";
 /// Used when the search engine above cannot be reached (with fallbacks on): DuckDuckGo's
 /// page without scripts, light and tracker-free.
 pub const DEFAULT_FALLBACK_SEARCH_URL: &str = "https://html.duckduckgo.com/html/?q=%s";
+/// Where a self-hosted engine is usually found: SearXNG on this PC (see
+/// CUSTOMIZATION.md).
+pub const DEFAULT_SELF_HOSTED_SEARCH_URL: &str = "http://localhost:8080/search?q=%s";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -22,8 +38,16 @@ pub struct CustomizationConfig {
     pub privacy: PrivacyDeclaration,
     /// Search engine template; `%s` is replaced by the encoded query.
     pub search_url: String,
-    /// Used instead while the search engine cannot be reached, with fallbacks on.
-    pub fallback_search_url: String,
+    /// Removed setting: the fallback is now derived (the chosen engine behind a
+    /// self-hosted one; otherwise DuckDuckGo's page without scripts or Startpage). Still
+    /// accepted in older files.
+    #[serde(skip_serializing)]
+    pub fallback_search_url: IgnoredAny,
+    /// Searches go to the self-hosted engine first; while it cannot be reached, the
+    /// chosen engine (`search_url`) takes over, with fallbacks on.
+    pub self_hosted_search: bool,
+    /// The self-hosted engine's template.
+    pub self_hosted_search_url: String,
 }
 
 impl Default for CustomizationConfig {
@@ -35,7 +59,9 @@ impl Default for CustomizationConfig {
             performance: Performance::default(),
             privacy: PrivacyDeclaration::default(),
             search_url: DEFAULT_SEARCH_URL.into(),
-            fallback_search_url: DEFAULT_FALLBACK_SEARCH_URL.into(),
+            fallback_search_url: IgnoredAny,
+            self_hosted_search: false,
+            self_hosted_search_url: DEFAULT_SELF_HOSTED_SEARCH_URL.into(),
         }
     }
 }
@@ -65,8 +91,10 @@ impl Default for Webpage {
 
 // Unknown keys are ignored here, not refused, so a shortcut that was removed (such as
 // `popOutSplit`) does not make an older preferences file invalid.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+// Read by hand (see the `Deserialize` below): serde's generated reader for 26 fields
+// is about 18 KB of the exe.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Shortcuts {
     pub focus_address: String,
     pub new_tab: String,
@@ -103,11 +131,19 @@ pub struct Shortcuts {
     pub swap_split: String,
     /// Turns the split the active tab sits in.
     pub turn_split: String,
+    /// Bookmarks the page, or removes its bookmark.
+    pub bookmark: String,
+    /// Searches the bookmarks, from the address box.
+    pub bookmarks: String,
+    /// Searches this session's downloads, from the address box.
+    pub downloads: String,
+    /// Copies the page's address.
+    pub copy_link: String,
 }
 
 impl Shortcuts {
     /// UI action names paired with their configured key combos.
-    pub fn actions(&self) -> [(&'static str, &str); 22] {
+    pub fn actions(&self) -> [(&'static str, &str); 26] {
         [
             ("focusAddress", &self.focus_address),
             ("newTab", &self.new_tab),
@@ -131,7 +167,77 @@ impl Shortcuts {
             ("isolatedTab", &self.isolated_tab),
             ("swapSplit", &self.swap_split),
             ("turnSplit", &self.turn_split),
+            ("bookmark", &self.bookmark),
+            ("bookmarks", &self.bookmarks),
+            ("downloads", &self.downloads),
+            ("copyLink", &self.copy_link),
         ]
+    }
+
+    /// The same, to change: one place per setting name.
+    fn slots(&mut self) -> [(&'static str, &mut String); 26] {
+        [
+            ("focusAddress", &mut self.focus_address),
+            ("newTab", &mut self.new_tab),
+            ("closeTab", &mut self.close_tab),
+            ("nextTab", &mut self.next_tab),
+            ("previousTab", &mut self.previous_tab),
+            ("reopenTab", &mut self.reopen_tab),
+            ("customize", &mut self.customize),
+            ("fillLogin", &mut self.fill_login),
+            ("devTools", &mut self.dev_tools),
+            ("splitRight", &mut self.split_right),
+            ("splitLeft", &mut self.split_left),
+            ("splitBelow", &mut self.split_below),
+            ("splitAbove", &mut self.split_above),
+            ("leaveSplit", &mut self.leave_split),
+            ("pictureInPicture", &mut self.picture_in_picture),
+            ("find", &mut self.find),
+            ("history", &mut self.history),
+            ("toggleMute", &mut self.toggle_mute),
+            ("notes", &mut self.notes),
+            ("isolatedTab", &mut self.isolated_tab),
+            ("swapSplit", &mut self.swap_split),
+            ("turnSplit", &mut self.turn_split),
+            ("bookmark", &mut self.bookmark),
+            ("bookmarks", &mut self.bookmarks),
+            ("downloads", &mut self.downloads),
+            ("copyLink", &mut self.copy_link),
+        ]
+    }
+}
+
+/// Reads the shortcuts: each one given replaces its default; unknown names (from older
+/// or newer versions) are skipped.
+impl<'de> Deserialize<'de> for Shortcuts {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Reader;
+        impl<'de> serde::de::Visitor<'de> for Reader {
+            type Value = Shortcuts;
+            fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+                out.write_str("shortcuts")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Shortcuts, A::Error> {
+                let mut shortcuts = Shortcuts::default();
+                while let Some(name) = map.next_key::<String>()? {
+                    match shortcuts
+                        .slots()
+                        .into_iter()
+                        .find(|(known, _)| *known == name)
+                    {
+                        Some((_, slot)) => *slot = map.next_value()?,
+                        None => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(shortcuts)
+            }
+        }
+        deserializer.deserialize_map(Reader)
     }
 }
 
@@ -217,6 +323,10 @@ impl Default for Shortcuts {
             isolated_tab: "Ctrl+Shift+N".into(),
             swap_split: "Ctrl+Alt+Enter".into(),
             turn_split: "Ctrl+Alt+Shift+Enter".into(),
+            bookmark: "Ctrl+D".into(),
+            bookmarks: "Ctrl+B".into(),
+            downloads: "Ctrl+J".into(),
+            copy_link: "Ctrl+Shift+C".into(),
         }
     }
 }
@@ -255,9 +365,10 @@ pub struct PrivacyDeclaration {
     pub forget_closed_sites: bool,
     /// A site without HTTPS is refused instead of loading over plain HTTP.
     pub strict_https: bool,
-    /// WebRTC (calls, live video) uses only the main network route, so with a VPN on it
-    /// cannot reveal the real IP address through another one. Applies from the next start.
-    pub webrtc_main_route_only: bool,
+    /// Was a setting; WebRTC now always uses only the main route (see profile.rs). Old
+    /// preferences files that still name it are read and the value ignored.
+    #[serde(skip_serializing)]
+    webrtc_main_route_only: serde::de::IgnoredAny,
     /// Pages send their address (the Referer) only to their own site. Applies to
     /// tabs opened after the setting changes.
     pub no_cross_site_referrer: bool,
@@ -277,6 +388,22 @@ pub struct PrivacyDeclaration {
     /// engine for an unreachable one, and a second encrypted DNS resolver. Off, Still
     /// only uses what is configured, and fails instead.
     pub fallbacks: bool,
+    /// Sites (such as `github.com`) whose sign-in survives closing Still: their lasting
+    /// cookies are kept, encrypted for the Windows user (see `keep`).
+    pub keep_signed_in: Vec<String>,
+    /// Removed setting: uBlock Origin Lite is now what "Block ads, trackers &
+    /// third-party cookies" blocks ads with. Still accepted in older files.
+    #[serde(skip_serializing)]
+    ublock: IgnoredAny,
+    /// Hosts (such as `neverssl.com`) allowed over plain HTTP although strict HTTPS is
+    /// on; HTTPS is still tried first.
+    pub plain_http_sites: Vec<String>,
+    /// Answers given to sites' permission requests, remembered per site, one per entry:
+    /// "site permission allow" or "site permission refuse" (names as in `PERMISSIONS`).
+    pub site_permissions: Vec<String>,
+    /// Pages are told the time zone is UTC and the PC has 4 processor cores (see
+    /// `privacy::fingerprint`). Off by default: times on sites show in UTC.
+    pub resist_fingerprinting: bool,
 }
 
 /// Permissions a page can ask for: name, menu label, refused by default.
@@ -303,8 +430,8 @@ impl Default for PrivacyDeclaration {
             telemetry: false,
             encrypted_dns: true,
             forget_closed_sites: true,
-            strict_https: false,
-            webrtc_main_route_only: true,
+            strict_https: true,
+            webrtc_main_route_only: serde::de::IgnoredAny,
             no_cross_site_referrer: false,
             clipboard_clear_seconds: IgnoredAny,
             refused_permissions: PERMISSIONS
@@ -314,6 +441,11 @@ impl Default for PrivacyDeclaration {
                 .collect(),
             ask_before_download: IgnoredAny,
             fallbacks: true,
+            keep_signed_in: Vec::new(),
+            ublock: IgnoredAny,
+            plain_http_sites: Vec::new(),
+            site_permissions: Vec::new(),
+            resist_fingerprinting: false,
             hide_from_capture: false,
         }
     }
@@ -336,9 +468,12 @@ pub fn load_or_create(config_dir: &Path) -> Result<CustomizationConfig, String> 
 
     let source = fs::read_to_string(&path)
         .map_err(|error| format!("Could not read visual preferences: {error}"))?;
-    let config: CustomizationConfig = serde_json::from_str(&source)
+    let mut config: CustomizationConfig = serde_json::from_str(&source)
         .map_err(|error| format!("The visual preferences file is invalid: {error}"))?;
     validate(&config)?;
+    if move_self_hosted_search(&mut config) {
+        write_preferences(config_dir, &config)?;
+    }
     Ok(config)
 }
 
@@ -357,6 +492,55 @@ fn write_preferences(config_dir: &Path, config: &CustomizationConfig) -> Result<
         .map_err(|error| format!("Could not save visual preferences: {error}"))
 }
 
+/// One remembered permission answer, "site permission allow|refuse": site, permission
+/// name, allowed.
+pub fn site_permission(entry: &str) -> Option<(&str, &str, bool)> {
+    let mut parts = entry.split(' ');
+    let (site, name, answer) = (parts.next()?, parts.next()?, parts.next()?);
+    let allowed = match answer {
+        "allow" => true,
+        "refuse" => false,
+        _ => return None,
+    };
+    parts.next().is_none().then_some((site, name, allowed))
+}
+
+impl PrivacyDeclaration {
+    /// The remembered answer of `site` to a request for permission `name`.
+    pub fn permission_answer(&self, site: &str, name: &str) -> Option<bool> {
+        self.site_permissions.iter().find_map(|entry| {
+            let (known_site, known_name, allowed) = site_permission(entry)?;
+            (known_site == site && known_name == name).then_some(allowed)
+        })
+    }
+}
+
+/// A host name as sites are listed in the preferences: lowercase, no scheme or path.
+fn is_site_name(site: &str) -> bool {
+    !site.is_empty()
+        && site.len() <= 253
+        && site
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte))
+}
+
+/// Older versions had no self-hosted switch: an engine on this PC or the home network
+/// was simply the search engine. It becomes the self-hosted one, switched on, with
+/// the default engine behind it. Returns whether anything moved.
+fn move_self_hosted_search(config: &mut CustomizationConfig) -> bool {
+    let local = url::Url::parse(&config.search_url.replace("%s", ""))
+        .ok()
+        .and_then(|url| url.host_str().map(crate::browser::is_local_host))
+        .unwrap_or(false);
+    if !local {
+        return false;
+    }
+    config.self_hosted_search_url =
+        std::mem::replace(&mut config.search_url, DEFAULT_SEARCH_URL.into());
+    config.self_hosted_search = true;
+    true
+}
+
 fn validate(config: &CustomizationConfig) -> Result<(), String> {
     let privacy = &config.privacy;
     if let Some(unknown) = privacy
@@ -371,7 +555,7 @@ fn validate(config: &CustomizationConfig) -> Result<(), String> {
 
     for (name, search) in [
         ("searchUrl", &config.search_url),
-        ("fallbackSearchUrl", &config.fallback_search_url),
+        ("selfHostedSearchUrl", &config.self_hosted_search_url),
     ] {
         if !(search.starts_with("http://") || search.starts_with("https://"))
             || !search.contains("%s")
@@ -379,6 +563,29 @@ fn validate(config: &CustomizationConfig) -> Result<(), String> {
         {
             return Err(format!("{name} must be an http(s) address containing %s."));
         }
+    }
+
+    for (name, sites) in [
+        (
+            "keepSignedIn",
+            privacy.keep_signed_in.iter().collect::<Vec<_>>(),
+        ),
+        ("plainHttpSites", privacy.plain_http_sites.iter().collect()),
+    ] {
+        if sites.len() > 500 || !sites.iter().all(|site| is_site_name(site)) {
+            return Err(format!("{name} must list sites such as \"github.com\"."));
+        }
+    }
+    if privacy.site_permissions.len() > 2000
+        || !privacy.site_permissions.iter().all(|entry| {
+            site_permission(entry).is_some_and(|(site, name, _)| {
+                is_site_name(site) && PERMISSIONS.iter().any(|(known, _, _)| *known == name)
+            })
+        })
+    {
+        return Err(
+            "sitePermissions entries must read like \"meet.google.com camera allow\".".into(),
+        );
     }
 
     if !(1..=12).contains(&config.performance.max_live_tabs) {
@@ -419,6 +626,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shortcuts_are_read_by_name() {
+        let mut shortcuts = Shortcuts::default();
+        let names: Vec<&str> = shortcuts.actions().iter().map(|(name, _)| *name).collect();
+        let slots: Vec<&str> = shortcuts.slots().iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, slots);
+        let read: Shortcuts =
+            serde_json::from_str(r#"{"newTab":"Ctrl+N","gone":"Ctrl+Q"}"#).unwrap();
+        assert_eq!(read.new_tab, "Ctrl+N");
+        assert_eq!(read.close_tab, "Ctrl+W");
+        let written = serde_json::to_string(&read).unwrap();
+        let again: Shortcuts = serde_json::from_str(&written).unwrap();
+        assert_eq!(again.actions(), read.actions());
+        assert!(serde_json::from_str::<Shortcuts>(r#"{"newTab":3}"#).is_err());
+    }
+
+    #[test]
+    fn the_old_webrtc_setting_is_read_and_ignored() {
+        let config: CustomizationConfig =
+            serde_json::from_str(r#"{"privacy": {"webrtcMainRouteOnly": false}}"#).unwrap();
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(!saved.contains("webrtc"));
+    }
+
+    #[test]
     fn low_ram_defaults_are_valid() {
         let config = CustomizationConfig::default();
         validate(&config).expect("defaults should be valid");
@@ -455,8 +686,81 @@ mod tests {
         config.search_url = "file:///C:/x?q=%s".into();
         assert!(validate(&config).is_err());
         config.search_url = DEFAULT_SEARCH_URL.into();
-        config.fallback_search_url = "https://example.com/".into();
+        config.self_hosted_search_url = "https://example.com/".into();
         assert!(validate(&config).is_err());
+    }
+
+    #[test]
+    fn a_home_network_engine_becomes_the_self_hosted_one() {
+        let source = r#"{"searchUrl":"http://localhost:8080/search?q=%s","fallbackSearchUrl":"https://html.duckduckgo.com/html/?q=%s"}"#;
+        let mut config: CustomizationConfig = serde_json::from_str(source).unwrap();
+        assert!(move_self_hosted_search(&mut config));
+        assert!(config.self_hosted_search);
+        assert_eq!(
+            config.self_hosted_search_url,
+            "http://localhost:8080/search?q=%s"
+        );
+        assert_eq!(config.search_url, DEFAULT_SEARCH_URL);
+        assert!(!serde_json::to_string(&config)
+            .unwrap()
+            .contains("fallbackSearchUrl"));
+        // A public custom engine stays the engine.
+        config.search_url = "https://search.example/?q=%s".into();
+        assert!(!move_self_hosted_search(&mut config));
+    }
+
+    #[test]
+    fn default_shortcuts_all_parse_and_never_share_a_key() {
+        let keys = shortcut_keys(&Shortcuts::default());
+        assert_eq!(keys.len(), Shortcuts::default().actions().len());
+        for (index, (action, combo)) in keys.iter().enumerate() {
+            for (other, other_combo) in &keys[index + 1..] {
+                assert_ne!(combo, other_combo, "{action} and {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn kept_sites_must_be_plain_lowercase_sites() {
+        let mut config = CustomizationConfig::default();
+        config.privacy.keep_signed_in = vec!["github.com".into(), "bbc.co.uk".into()];
+        assert!(validate(&config).is_ok());
+        for bad in ["GitHub.com", "", "a b.com", "evil.com/path"] {
+            config.privacy.keep_signed_in = vec![bad.into()];
+            assert!(validate(&config).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn site_exceptions_are_checked() {
+        let mut config = CustomizationConfig::default();
+        config.privacy.plain_http_sites = vec!["neverssl.com".into()];
+        config.privacy.site_permissions = vec!["meet.google.com camera allow".into()];
+        assert!(validate(&config).is_ok());
+        assert_eq!(
+            config
+                .privacy
+                .permission_answer("meet.google.com", "camera"),
+            Some(true)
+        );
+        assert_eq!(
+            config
+                .privacy
+                .permission_answer("meet.google.com", "microphone"),
+            None
+        );
+        config.privacy.plain_http_sites = vec!["http://neverssl.com".into()];
+        assert!(validate(&config).is_err());
+        config.privacy.plain_http_sites.clear();
+        for bad in [
+            "meet.google.com everything allow",
+            "meet.google.com camera yes",
+            "Meet.com camera allow",
+            "a.com camera allow extra",
+        ] {
+            config.privacy.site_permissions = vec![bad.into()];
+            assert!(validate(&config).is_err(), "{bad}");
+        }
     }
 
     #[test]

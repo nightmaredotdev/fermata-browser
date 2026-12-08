@@ -100,6 +100,12 @@ pub enum Action {
     SetVolume(u64, f64),
     /// Opens a page from this session's history, or switches to a tab showing it.
     OpenHistory(String),
+    /// A link opened from another app (Still as the default browser): a new tab.
+    OpenLink(String),
+    /// Saves the kept sign-ins now (see `keep`).
+    SaveSignIns,
+    /// Starts the engine again, for what it reads only when it starts.
+    RestartEngine,
     /// A tab dropped in the middle of a page of the split: it takes that page's place,
     /// trading places if it was on screen too.
     SwapWith {
@@ -172,7 +178,11 @@ pub fn shortcut(name: &str, from: Option<u64>) {
         "pictureInPicture" => Action::Pip(in_pip),
         "toggleMute" => Action::ToggleMute(in_pip),
         "find" => return toolbar::start_find(),
-        "history" => return toolbar::start_history(),
+        "history" => return toolbar::start_list(crate::lists::Kind::History),
+        "bookmarks" => return toolbar::start_list(crate::lists::Kind::Bookmarks),
+        "downloads" => return toolbar::start_list(crate::lists::Kind::Downloads),
+        "bookmark" => return toggle_bookmark(),
+        "copyLink" => return copy_link(),
         "notes" => return crate::notes::toggle(),
         "nextTab" => Action::Cycle(1),
         "previousTab" => Action::Cycle(-1),
@@ -285,6 +295,17 @@ fn perform_inner(action: Action) -> Result<(), String> {
         Action::Volume(id, step) => change_volume(id, step, None),
         Action::SetVolume(id, to) => change_volume(id, 0.0, Some(to)),
         Action::OpenHistory(url) => open_history(&url)?,
+        Action::RestartEngine => restart_engine(),
+        Action::SaveSignIns => {
+            if let Some((id, view)) = active_view() {
+                crate::keep::save(&view.core, id, || {});
+            }
+        }
+        Action::OpenLink(url) => {
+            open_tab(&url, None)?;
+            window::bring_to_front();
+            focus_active();
+        }
         Action::SwapWith { target, dragged } => swap_with(target, dragged)?,
         Action::SwapSplit => change_split(Pane::swap_beside),
         Action::TurnSplit => change_split(Pane::turn_beside),
@@ -947,6 +968,53 @@ fn change_volume(id: u64, step: f64, to: Option<f64>) {
     });
 }
 
+/// The picture-in-picture tab and its view.
+fn pip_view() -> Option<(u64, View)> {
+    state::with(|browser| {
+        let id = browser.pip?;
+        Some((id, browser.tab(id)?.live_view()?))
+    })
+    .flatten()
+}
+
+/// Reads what the picture-in-picture tab plays, for its player (see `pip`).
+pub fn read_now_playing(look_again: bool) {
+    if let Some((id, view)) = pip_view() {
+        privacy::now_playing(&view.core, id, look_again, pip::show_playing);
+    }
+}
+
+/// Runs one of the picture-in-picture page's media actions ("previoustrack",
+/// "nexttrack"), then reads what plays.
+pub fn pip_media_action(action: &str) {
+    if let Some((_, view)) = pip_view() {
+        privacy::media_action(&view.core, action);
+        read_now_playing(false);
+    }
+}
+
+/// The player's play button: pauses what plays, plays again what Still paused, or
+/// plays what the page paused itself (`playing` says what the page last reported).
+pub fn pip_play_pause(playing: bool) {
+    let Some((id, view)) = pip_view() else {
+        return;
+    };
+    let paused_by_still =
+        state::with(|browser| browser.tab(id).is_some_and(|tab| tab.paused)).unwrap_or(false);
+    if playing || paused_by_still {
+        return run(Action::TogglePlay(id));
+    }
+    privacy::play_media(&view.core, id);
+    read_now_playing(false);
+}
+
+/// Moves the picture-in-picture page's media to `seconds`.
+pub fn pip_seek(seconds: f64) {
+    if let Some((id, view)) = pip_view() {
+        privacy::seek_media(&view.core, id, seconds);
+    }
+}
+
 /// Reads the picture-in-picture tab's volume for its player, without changing it.
 pub fn read_pip_volume() {
     let view = state::with(|browser| {
@@ -1018,8 +1086,6 @@ struct Cycling {
 thread_local! {
     /// `Ctrl+Tab` in progress: the switch happens once the keys are released.
     static CYCLING: RefCell<Option<Cycling>> = const { RefCell::new(None) };
-    /// The history entries the list shows (addresses), in order, and the marked one.
-    static HISTORY_VIEW: RefCell<(Vec<String>, usize)> = const { RefCell::new((Vec::new(), 0)) };
 }
 
 /// The list appears only if the keys are still held after this long, so a quick
@@ -1138,13 +1204,10 @@ fn commit_cycle(row: Option<usize>) {
 }
 
 /// A row of the list was clicked.
-pub fn panel_clicked(kind: panel::Kind, row: usize) {
+pub fn panel_clicked(kind: panel::Kind, row: usize, right: bool) {
     match kind {
         panel::Kind::Tabs => commit_cycle(Some(row)),
-        panel::Kind::History => {
-            HISTORY_VIEW.with(|cell| cell.borrow_mut().1 = row);
-            history_open();
-        }
+        kind => crate::lists::clicked(kind, row, right),
     }
 }
 
@@ -1158,75 +1221,134 @@ fn remember_visit(browser: &mut Browser, url: &str, title: &str) {
     browser.history.push((url.to_owned(), title.to_owned()));
 }
 
-/// Lists this session's pages matching `filter` (in the title or address), newest
-/// first, under the address box.
-pub fn history_filter(filter: &str) {
-    let filter = filter.trim().to_lowercase();
-    let entries = state::with(|browser| {
-        browser
-            .history
-            .iter()
-            .rev()
-            .filter(|(url, title)| {
-                filter.is_empty()
-                    || url.to_lowercase().contains(&filter)
-                    || title.to_lowercase().contains(&filter)
-            })
-            .cloned()
-            .collect::<Vec<_>>()
+/// A web address another app asked Still to open, checked: only http(s).
+pub fn web_link(text: &str) -> Option<String> {
+    let url = Url::parse(text.trim()).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.into())
+}
+
+/// The active tab's address and title, if it shows a web page.
+pub fn active_page() -> Option<(String, String, bool)> {
+    state::with(|browser| {
+        let tab = browser.tabs.iter().find(|tab| tab.active)?;
+        matches!(Url::parse(&tab.url).ok()?.scheme(), "http" | "https")
+            .then(|| (tab.url.clone(), tab.title.clone(), tab.jar.is_some()))
     })
-    .unwrap_or_default();
-    let rows = entries
-        .iter()
-        .map(|(url, title)| panel::Row {
-            title: title.clone(),
-            detail: Url::parse(url)
-                .ok()
-                .and_then(|url| {
-                    url.host_str()
-                        .map(|host| host.trim_start_matches("www.").to_owned())
-                })
-                .unwrap_or_default(),
-            dot: None,
-        })
-        .collect();
-    HISTORY_VIEW.with(|cell| {
-        *cell.borrow_mut() = (entries.into_iter().map(|(url, _)| url).collect(), 0);
-    });
-    panel::show(panel::Kind::History, rows, 0);
+    .flatten()
 }
 
-/// Marks the next or previous history entry.
-pub fn history_move(step: isize) {
-    let marked = HISTORY_VIEW.with(|cell| {
-        let mut view = cell.borrow_mut();
-        let count = view.0.len() as isize;
-        if count == 0 {
-            return None;
+/// Bookmarks the active page, or removes its bookmark.
+pub fn toggle_bookmark() {
+    let Some((url, title, _)) = active_page() else {
+        return toolbar::toast("Only web pages can be bookmarked.");
+    };
+    match crate::bookmarks::toggle(&url, &title) {
+        Ok(true) => toolbar::toast("Bookmarked"),
+        Ok(false) => toolbar::toast("Bookmark removed"),
+        Err(error) => toolbar::toast(&error),
+    }
+}
+
+fn copy_link() {
+    if let Some((url, _, _)) = active_page() {
+        crate::clipboard::copy(&url);
+        toolbar::toast("Link copied");
+    }
+}
+
+/// The active page's site, for keeping it signed in (not from an isolated tab).
+pub fn active_site() -> Option<String> {
+    let (url, _, isolated) = active_page()?;
+    let site = crate::site::site_of(&Url::parse(&url).ok()?);
+    (!isolated && !site.is_empty()).then_some(site)
+}
+
+/// Keeps `site` signed in after Still closes, or stops keeping it.
+pub fn toggle_keep_signed_in(site: &str) {
+    let Some(mut config) = state::with(|browser| browser.config.clone()) else {
+        return;
+    };
+    let kept = &mut config.privacy.keep_signed_in;
+    let keeping = !kept.iter().any(|kept| kept == site);
+    if keeping {
+        kept.push(site.to_owned());
+        kept.sort_unstable();
+    } else {
+        kept.retain(|kept| kept != site);
+    }
+    run(Action::Preferences(Box::new(config)));
+    toolbar::toast(&if keeping {
+        format!("{site} stays signed in after Still closes")
+    } else {
+        format!("{site} is signed out when Still closes")
+    });
+    // Saved now (after the new list applies), so the choice holds even if Still does
+    // not close normally.
+    run(Action::SaveSignIns);
+}
+
+/// Remembers a site's answer to a permission request, or forgets it (`None`), so the
+/// site is asked again.
+pub fn remember_permission(site: &str, name: &str, answer: Option<bool>) {
+    let Some(mut config) = state::with(|browser| browser.config.clone()) else {
+        return;
+    };
+    let answers = &mut config.privacy.site_permissions;
+    answers.retain(|entry| {
+        crate::customization::site_permission(entry)
+            .is_none_or(|(known_site, known_name, _)| (known_site, known_name) != (site, name))
+    });
+    if let Some(allowed) = answer {
+        if answers.len() >= 2000 {
+            return;
         }
-        view.1 = (view.1 as isize + step).clamp(0, count - 1) as usize;
-        Some(view.1)
-    });
-    if let Some(marked) = marked {
-        panel::set_highlight(marked);
+        let word = if allowed { "allow" } else { "refuse" };
+        answers.push(format!("{site} {name} {word}"));
+        answers.sort_unstable();
     }
+    run(Action::Preferences(Box::new(config)));
 }
 
-/// Opens the marked history entry.
-pub fn history_open() {
-    let url = HISTORY_VIEW.with(|cell| {
-        let view = cell.borrow();
-        view.0.get(view.1).cloned()
-    });
-    history_close();
-    if let Some(url) = url {
-        run(Action::OpenHistory(url));
-    }
+/// The host of the active page, for the menu's HTTPS exception.
+pub fn active_host() -> Option<String> {
+    let (url, _, _) = active_page()?;
+    Some(Url::parse(&url).ok()?.host_str()?.to_owned())
 }
 
-pub fn history_close() {
-    HISTORY_VIEW.with(|cell| *cell.borrow_mut() = (Vec::new(), 0));
-    panel::hide(panel::Kind::History);
+/// Lets `host` load over plain HTTP although strict HTTPS is on, or stops letting it.
+/// Allowed, the page strict HTTPS refused in the active tab loads.
+pub fn toggle_plain_http(host: &str) {
+    let Some(mut config) = state::with(|browser| browser.config.clone()) else {
+        return;
+    };
+    let sites = &mut config.privacy.plain_http_sites;
+    let allowing = !sites.iter().any(|site| site == host);
+    if allowing {
+        if sites.len() >= 500 {
+            return;
+        }
+        sites.push(host.to_owned());
+        sites.sort_unstable();
+    } else {
+        sites.retain(|site| site != host);
+    }
+    run(Action::Preferences(Box::new(config)));
+    toolbar::toast(&if allowing {
+        format!("{host} may load without HTTPS")
+    } else {
+        format!("{host} must use HTTPS again")
+    });
+    if let (true, Some(page)) = (allowing, privacy::refused_page(host)) {
+        if active_host().as_deref() == Some(host) {
+            if let Some((_, view)) = active_view() {
+                unsafe {
+                    let _ = view
+                        .core
+                        .Navigate(&windows::core::HSTRING::from(page.as_str()));
+                }
+            }
+        }
+    }
 }
 
 /// Switches to a tab showing `url`, or opens it in a new tab.
@@ -1340,12 +1462,16 @@ fn view_created(
     }
     if popup.borrow().is_some() {
         finish_popup(popup, Some(&view.core));
-    } else if url != HOME_URL {
-        unsafe {
-            let _ = view
-                .core
-                .Navigate(&windows::core::HSTRING::from(url.as_str()));
-        }
+    } else {
+        // Every new view loads it, including the empty one made while typing.
+        let (core, address) = (view.core.clone(), url.clone());
+        crate::ublock::before_first_page(&view.core, move || {
+            if address != HOME_URL {
+                unsafe {
+                    let _ = core.Navigate(&windows::core::HSTRING::from(address.as_str()));
+                }
+            }
+        });
     }
     sync_views();
     if active_id() == Some(id) && url != HOME_URL {
@@ -1594,16 +1720,46 @@ thread_local! {
 }
 
 /// The search address to use: the configured one, or the fallback while it is down.
-fn search_template() -> String {
-    let (primary, fallback, fallbacks) = state::with(|browser| {
+/// A fallback on the same service as the engine (DuckDuckGo's page without scripts,
+/// with DuckDuckGo as the engine) is down with it: another service takes over.
+fn fallback_for(primary: &str, fallback: String) -> String {
+    let site = |template: &str| {
+        Url::parse(&template.replace("%s", ""))
+            .map(|url| crate::site::site_of(&url))
+            .unwrap_or_default()
+    };
+    if site(primary) == site(&fallback) {
+        customization::SECOND_FALLBACK_SEARCH_URL.to_owned()
+    } else {
+        fallback
+    }
+}
+
+/// The search engine searches go to first, and the one taking over while it is down:
+/// a self-hosted engine with the chosen one behind it, or the chosen one with
+/// DuckDuckGo's page without scripts (or Startpage, see `fallback_for`) behind it.
+fn search_engines() -> (String, String, bool) {
+    state::with(|browser| {
         let config = &browser.config;
-        (
-            config.search_url.clone(),
-            config.fallback_search_url.clone(),
-            config.privacy.fallbacks,
-        )
+        let (primary, fallback) = if config.self_hosted_search {
+            (
+                config.self_hosted_search_url.clone(),
+                config.search_url.clone(),
+            )
+        } else {
+            let fallback = customization::DEFAULT_FALLBACK_SEARCH_URL.to_owned();
+            (
+                config.search_url.clone(),
+                fallback_for(&config.search_url, fallback),
+            )
+        };
+        (primary, fallback, config.privacy.fallbacks)
     })
-    .unwrap_or_default();
+    .unwrap_or_default()
+}
+
+fn search_template() -> String {
+    let (primary, fallback, fallbacks) = search_engines();
     let down = SEARCH_DOWN
         .get()
         .is_some_and(|at| at.elapsed() < SEARCH_DOWN_FOR);
@@ -1614,19 +1770,11 @@ fn search_template() -> String {
     }
 }
 
-/// A page could not be reached. If it was a search on the configured engine and
-/// fallbacks are on, the same search opens on the fallback engine, which then takes
-/// searches for a few minutes.
+/// A page could not be reached. If it was a search on the first engine and fallbacks
+/// are on, the same search opens on the fallback engine, which then takes searches for
+/// a few minutes.
 pub fn page_unreachable(id: u64, failed: &str) {
-    let (primary, fallback, fallbacks) = state::with(|browser| {
-        let config = &browser.config;
-        (
-            config.search_url.clone(),
-            config.fallback_search_url.clone(),
-            config.privacy.fallbacks,
-        )
-    })
-    .unwrap_or_default();
+    let (primary, fallback, fallbacks) = search_engines();
     if !fallbacks || primary == fallback {
         return;
     }
@@ -2107,8 +2255,9 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 || old.privacy.encrypted_dns != saved.privacy.encrypted_dns
                 || (saved.privacy.encrypted_dns
                     && old.privacy.fallbacks != saved.privacy.fallbacks)
-                || old.privacy.webrtc_main_route_only != saved.privacy.webrtc_main_route_only
-                || blocking_changed;
+                || blocking_changed
+                // Engine overrides stay for a view's life, so views start again.
+                || old.privacy.resist_fingerprinting != saved.privacy.resist_fingerprinting;
             let javascript_changed = old.webpage.javascript != saved.webpage.javascript;
             let menu_changed = old.webpage.context_menu != saved.webpage.context_menu;
             browser.set_config(saved.clone());
@@ -2127,7 +2276,6 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
         })
         .ok_or("Browser state is unavailable.")?;
     window::hide_from_capture(saved.privacy.hide_from_capture);
-    let background = toolbar::view_background();
     for view in &views {
         if blocking_changed {
             privacy::apply_optional_protections(
@@ -2150,29 +2298,51 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 let _ = view.core.Reload();
             }
         }
-        if let Ok(controller2) = windows::core::Interface::cast::<
-            webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller2,
-        >(&view.controller)
-        {
-            unsafe {
-                let _ = controller2.SetDefaultBackgroundColor(background);
-            }
-        }
     }
     if restart {
         restart_engine();
     }
+    // Blocking turned on before uBlock Origin Lite is here: the engine starts again
+    // with it once it is downloaded.
+    if saved.privacy.aggressive_ad_tracker_blocking {
+        crate::ublock::ensure();
+    }
     Ok(())
 }
 
-/// Closing the window: every view closes, the engine exits, then the window goes. The
-/// profile folder is deleted after the message loop ends (see `main`).
+/// Closing the window: the kept sign-ins are saved (see `keep`), every view closes, the
+/// engine exits, then the window goes. The profile folder is deleted after the message
+/// loop ends (see `main`).
 pub fn shutdown() {
-    let views = state::with(|browser| {
+    let first = state::with(|browser| {
         if browser.closing {
             return None;
         }
         browser.closing = true;
+        let kept = !browser.config.privacy.keep_signed_in.is_empty();
+        Some(
+            browser
+                .tabs
+                .iter()
+                .filter(|tab| kept && tab.jar.is_none())
+                .find_map(|tab| Some((tab.id, tab.live_view()?))),
+        )
+    })
+    .flatten();
+    let Some(saving) = first else {
+        return;
+    };
+    window::hide();
+    // Never wait forever on the engine.
+    window::set_timer(window::QUIT_TIMER, 5000);
+    match saving {
+        Some((id, view)) => crate::keep::save(&view.core, id, close_everything),
+        None => close_everything(),
+    }
+}
+
+fn close_everything() {
+    let views = state::with(|browser| {
         let mut views = Vec::new();
         for tab in &mut browser.tabs {
             if let Some(view) = tab.live_view() {
@@ -2180,19 +2350,13 @@ pub fn shutdown() {
             }
             tab.view = ViewState::None;
         }
-        Some(views)
+        views
     })
-    .flatten();
-    let Some(views) = views else {
-        return;
-    };
-    window::hide();
+    .unwrap_or_default();
     pip::close();
     for view in &views {
         close_view(view);
     }
-    // Never wait forever on the engine.
-    window::set_timer(window::QUIT_TIMER, 5000);
     engine::shutdown(Box::new(window::destroy));
 }
 
@@ -2295,7 +2459,7 @@ pub fn https_upgrade(url: &Url) -> Option<Url> {
 
 /// Private IPv4 addresses, loopback and `.local` names are home-network hosts,
 /// which rarely serve HTTPS, so they open over plain HTTP.
-fn is_local_host(value: &str) -> bool {
+pub(crate) fn is_local_host(value: &str) -> bool {
     let host = value.split(['/', '?', '#']).next().unwrap_or_default();
     let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
     host == "localhost"
@@ -2329,12 +2493,10 @@ pub fn normalize_input(input: &str, search_template: &str) -> Result<String, Str
     let is_host = !value.chars().any(char::is_whitespace)
         && (value.contains('.') || value.starts_with("localhost"));
     if is_host {
-        let scheme = if is_local_host(value) {
-            "http"
-        } else {
-            "https"
-        };
-        return Url::parse(&format!("{scheme}://{value}"))
+        // Plain HTTP here, but it is never sent: the page loads over HTTPS first (see
+        // `privacy::upgrade`), and falls back to HTTP, or with strict HTTPS is refused,
+        // only if the site has no HTTPS. Home-network hosts stay on HTTP.
+        return Url::parse(&format!("http://{value}"))
             .map(|url| url.to_string())
             .map_err(|_| "That address is not valid.".to_string());
     }
@@ -2422,7 +2584,7 @@ mod tests {
     fn international_domains_become_punycode() {
         assert_eq!(
             normalize_input("münchen.de/straße?q=1", SEARCH).unwrap(),
-            "https://xn--mnchen-3ya.de/stra%C3%9Fe?q=1"
+            "http://xn--mnchen-3ya.de/stra%C3%9Fe?q=1"
         );
         assert_eq!(
             normalize_input("https://Ñandú.es", SEARCH).unwrap(),
@@ -2468,17 +2630,57 @@ mod tests {
     #[test]
     fn searches_plain_language_with_the_configured_engine() {
         let url = normalize_input("quiet private browser", SEARCH).unwrap();
-        assert_eq!(url, "http://localhost:8080/search?q=quiet+private+browser");
+        assert_eq!(url, "https://duckduckgo.com/?q=quiet+private+browser");
         let url = normalize_input("a&b", "https://lite.duckduckgo.com/lite/?q=%s").unwrap();
         assert_eq!(url, "https://lite.duckduckgo.com/lite/?q=a%26b");
     }
 
     #[test]
-    fn upgrades_hostnames_to_https() {
+    fn a_fallback_on_the_engine_s_own_service_is_replaced() {
+        let duckduckgo = customization::DEFAULT_SEARCH_URL;
+        let html = customization::DEFAULT_FALLBACK_SEARCH_URL.to_owned();
         assert_eq!(
-            normalize_input("example.com", SEARCH).unwrap(),
-            "https://example.com/"
+            fallback_for(duckduckgo, html.clone()),
+            customization::SECOND_FALLBACK_SEARCH_URL
         );
+        assert_eq!(
+            fallback_for("http://localhost:8080/search?q=%s", html.clone()),
+            html
+        );
+    }
+
+    #[test]
+    fn only_web_links_are_opened_for_other_apps() {
+        assert_eq!(
+            web_link(" https://example.com/a?b=1 ").as_deref(),
+            Some("https://example.com/a?b=1")
+        );
+        assert_eq!(
+            web_link("http://example.com").as_deref(),
+            Some("http://example.com/")
+        );
+        for refused in [
+            "file:///C:/Windows/notepad.exe",
+            "javascript:alert(1)",
+            "--flag",
+            "example.com",
+        ] {
+            assert_eq!(web_link(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn typed_hostnames_go_through_https_first() {
+        // Typed without a scheme, a host gets the one the HTTPS-first upgrade starts
+        // from; home-network hosts are left on plain HTTP.
+        let typed = normalize_input("example.com", SEARCH).unwrap();
+        assert_eq!(typed, "http://example.com/");
+        assert_eq!(
+            https_upgrade(&Url::parse(&typed).unwrap()).map(String::from),
+            Some("https://example.com/".into())
+        );
+        let home = normalize_input("nas.local", SEARCH).unwrap();
+        assert_eq!(https_upgrade(&Url::parse(&home).unwrap()), None);
     }
 
     #[test]
@@ -2488,7 +2690,7 @@ mod tests {
             ("10.0.0.2/admin", "http://10.0.0.2/admin"),
             ("nas.local", "http://nas.local/"),
             ("localhost:8080", "http://localhost:8080/"),
-            ("8.8.8.8", "https://8.8.8.8/"),
+            ("8.8.8.8", "http://8.8.8.8/"),
         ] {
             assert_eq!(normalize_input(input, SEARCH).unwrap(), expected);
         }

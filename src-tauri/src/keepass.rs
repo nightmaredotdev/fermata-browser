@@ -620,7 +620,7 @@ fn save_pairing(pairing: &Pairing) {
 
 /// Encrypts or decrypts with the Windows user's key, so the pairing is useless to
 /// anyone who copies the file to another account or PC.
-fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
+pub(crate) fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Cryptography::{
         CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,

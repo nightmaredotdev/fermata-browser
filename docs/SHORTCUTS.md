@@ -17,6 +17,10 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Next tab / previous tab (a list shows while `Ctrl` is held) | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Find in the page (in the address box) | `Ctrl+F`; `Enter` / `Shift+Enter` next / previous, `Escape` ends |
 | Search the pages visited since Still started | `Ctrl+H`; arrows and `Enter` open one, `Escape` ends |
+| Bookmark the page, or remove its bookmark | `Ctrl+D` |
+| Search the bookmarks | `Ctrl+B`; arrows and `Enter` open one, `Shift+Delete` removes it |
+| Search this session's downloads | `Ctrl+J`; `Enter` opens the file, `Shift+Enter` shows it in its folder |
+| Copy the page's address | `Ctrl+Shift+C` |
 | Open the typed address or search in picture-in-picture | `Ctrl+Enter` in the address box |
 | Mute / unmute the tab | `Ctrl+Alt+M` |
 | Show / hide the notes | `Ctrl+Alt+N`; `Escape` hides them |
@@ -85,12 +89,25 @@ mix (a 2×2 grid, four in a row, one large page beside two small ones).
   and releasing `Ctrl` switches to it, so the tabs in between are never loaded. A
   quick press switches at once, without the list. A split is one row; the
   picture-in-picture tab is not listed. A row can also be clicked.
+- **Typing in the address box** suggests up to six pages from the bookmarks and this
+  session's history, those whose site starts with the typed text first. Nothing is
+  marked, so `Enter` opens what was typed; `Down` marks a suggestion (`Up` from the
+  first goes back to the typed text), and `Enter` or a click opens it in the tab.
+  `Escape` closes the suggestions. Nothing is sent anywhere.
 - **`Ctrl+F`** turns the address box into a find field for the active page: matches
   are highlighted, and the box ends with where the current one is ("3/12").
 - **`Ctrl+H`** turns the address box into a search through the pages visited since
   Still started, newest first, listed under it. Typing filters by title or address;
   picking one switches to the tab showing it, or opens it in a new tab. The list is
   kept only in memory, at most 200 pages, and closing Still forgets it.
+- **`Ctrl+B`** does the same with the bookmarks, and **`Ctrl+J`** with this
+  session's downloads (`Enter` or a click opens the file; `Shift+Enter` or a
+  right-click shows it in its folder). In any of these lists, `Shift+Delete` removes
+  the marked entry: a bookmark is deleted, a download's file stays where it is.
+- **`Ctrl+D`** bookmarks the page, or removes its bookmark. Bookmarks are kept in
+  `bookmarks.txt` next to `preferences.json`, one address and title per line.
+  **Import bookmarks…** in the menu adds those of a bookmarks file exported from any
+  other browser (HTML).
 - **`Ctrl+Enter`** in the address box opens what was typed in picture-in-picture,
   leaving the current page as it is.
 
@@ -150,12 +167,21 @@ while the main window shows other tabs: a chat, music or a stream you keep in vi
 
 ### Player
 
-Made shorter than about 140 px while its page has sound, the window shows a small
-player instead of the page: a round play/pause button, the volume as a slider (click
-or drag; 10% to 100% in steps of 5%) and the level, which mutes when clicked (as does
-a right-click anywhere on the player). The page stays loaded and keeps playing; making
-the window taller shows it again. With sound, the window can be made as short as the
-player.
+Made shorter than about 180 px while its page has sound, the window shows a player
+instead of the page:
+
+- in the strip, the title the page gives the system's media controls (the tab's title
+  when it gives none); below it, the artist and the site;
+- a progress bar with the time played and the length: click or drag it to seek
+  ("Live" for a stream);
+- previous, play/pause and next. Previous and next are dimmed when the page does not
+  offer them (as on YouTube for the first video of a mix);
+- the volume as a slider (click or drag; 10% to 100% in steps of 5%) and the level,
+  which mutes when clicked (as does a right-click anywhere on the player).
+
+The page stays loaded and keeps playing; making the window taller shows it again.
+With sound, the window can be made as short as the player. While the player shows, it
+reads the page's state once a second; it reads nothing otherwise.
 
 ## Mouse
 
@@ -179,15 +205,26 @@ player.
   strip, outside its group, to take it out; double-click it to pop it out and show
   it alone. **Drag the line** between split pages to resize
   them; dragging it close to an edge ends the split.
+- Tabs shrink as more open, down to their dot and the first few letters of the
+  title (a shrunk tab drops its sound bars); past that the strip scrolls.
 - **Scroll wheel** over the tab strip slides it sideways, only when there are more
   tabs than fit.
 - **Drag** the top bar to move the window.
-- **Settings icon** opens the settings menu: tabs kept in RAM, blocking, software
-  rendering, encrypted DNS, forgetting sites that are not open in a tab, JavaScript,
-  the right-click menu on pages,
-  strict HTTPS, WebRTC through the main route only, no referrer to other sites,
-  falling back when a service is down (search engine, DNS), hiding from screenshots
-  and screen sharing, and permissions refused without asking. A choice applies and saves at once.
+- **Settings icon** opens the menu. At the top: bookmark this page, the bookmarks,
+  history and downloads lists, **Keep this site signed in** and, after strict HTTPS
+  refused the page, **Allow this site without HTTPS** (see [PRIVACY.md](PRIVACY.md)).
+  Then the settings: tabs kept in RAM, blocking (uBlock Origin Lite), resisting
+  fingerprinting, software rendering, encrypted DNS, forgetting sites that are not open in a tab, JavaScript,
+  the right-click menu on pages, strict HTTPS, no referrer to other sites, falling
+  back when a service is down (search engine, DNS), hiding from screenshots and
+  screen sharing, permissions refused without asking, the search engine (DuckDuckGo,
+  Brave Search, Startpage, Mullvad Leta, Mojeek, and a self-hosted engine first),
+  and the site exceptions (sites kept
+  signed in or allowed without HTTPS, and remembered permission answers; choosing
+  one undoes it). At the bottom: **Import bookmarks…** and **Set as
+  default browser…**. A choice applies and saves at once. A setting changed from its
+  default shows a `•` after its name (submenus too, when anything inside differs).
+  Menus follow Still's dark look.
 
 ## Keyboard and mouse parity
 
@@ -252,7 +289,11 @@ Shortcuts have no Settings control. Edit the `shortcuts` section of
   "toggleMute": "Ctrl+Alt+M",
   "notes": "Ctrl+Alt+N",
   "swapSplit": "Ctrl+Alt+Enter",
-  "turnSplit": "Ctrl+Alt+Shift+Enter"
+  "turnSplit": "Ctrl+Alt+Shift+Enter",
+  "bookmark": "Ctrl+D",
+  "bookmarks": "Ctrl+B",
+  "downloads": "Ctrl+J",
+  "copyLink": "Ctrl+Shift+C"
 }
 ```
 
