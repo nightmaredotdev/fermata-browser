@@ -105,7 +105,12 @@ moved between the two windows with `SetParentWindow`, so the page never reloads.
 
 ## Building
 
-`cargo build --release --manifest-path src-tauri/Cargo.toml` produces the whole
-app: one portable `still-browser.exe`. `build.rs` embeds the icon (`still.rc`) and a
+`cargo build --release --config ../.cargo/small.toml`, run in `src-tauri`, produces
+the whole app: one portable `still-browser.exe`, in
+`src-tauri/target/x86_64-pc-windows-msvc/release`. It uses the nightly pinned in
+`rust-toolchain.toml` to compile the standard library with Still, optimized for size,
+and to make a panic end Still at once (no message formatting or backtrace code). The
+exe is about a quarter smaller than a plain `cargo build --release`, which still works
+and puts the exe in `src-tauri/target/release`. `build.rs` embeds the icon (`still.rc`) and a
 manifest for Common Controls 6, which the address box's placeholder text needs.
 Still is Windows-only.

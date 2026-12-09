@@ -1,0 +1,9 @@
+# A pinned nightly: rebuilding the standard library for size (see .cargo/config.toml)
+# is nightly-only, and makes the exe about a quarter smaller. Pinned because newer
+# nightlies broke it on Windows (an always-inline `core` crash helper that a
+# size-optimized build leaves unresolved, nightly 2026-12-08); move the date forward
+# only after checking a release build links and runs.
+[toolchain]
+channel = "nightly-2026-11-01"
+components = ["rust-src", "rustfmt", "clippy"]
+profile = "minimal"
