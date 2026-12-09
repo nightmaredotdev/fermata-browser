@@ -1139,6 +1139,26 @@ fn toggle_mute(id: Option<u64>) {
     }
 }
 
+/// A page that stays live while hidden asks the engine to use as little memory as it
+/// can (dropping caches and such); shown again, it goes back to normal.
+fn set_memory_target(view: &View, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows::core::Interface;
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    if let Ok(core) = view.core.cast::<ICoreWebView2_19>() {
+        unsafe {
+            let _ = core.SetMemoryUsageTargetLevel(level);
+        }
+    }
+}
+
 fn set_muted(view: &View, muted: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
     use windows::core::Interface;
@@ -1612,6 +1632,7 @@ fn sync_views() {
     for (view, show, playing) in changes {
         unsafe {
             if show {
+                set_memory_target(&view, false);
                 let _ = view.controller.SetIsVisible(true);
                 privacy::run_script(&view.core, RESUME_ANIMATIONS_SCRIPT);
             } else {
@@ -1620,6 +1641,7 @@ fn sync_views() {
                 }
                 privacy::run_script(&view.core, PAUSE_ANIMATIONS_SCRIPT);
                 let _ = view.controller.SetIsVisible(false);
+                set_memory_target(&view, true);
             }
         }
     }
