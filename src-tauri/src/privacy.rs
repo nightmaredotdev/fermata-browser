@@ -13,7 +13,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    ContentLoadingEventHandler, DOMContentLoadedEventHandler,
+    ContentLoadingEventHandler, ContextMenuRequestedEventHandler, DOMContentLoadedEventHandler,
     DevToolsProtocolEventReceivedEventHandler, DocumentTitleChangedEventHandler,
     DownloadStartingEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
@@ -137,6 +137,29 @@ fn types_character(key: u32, shift: bool) -> bool {
 
 /// Matches a key press in a page or the address box against the configured shortcuts.
 /// Returns the action name, if any.
+/// Back (`false`) or forward (`true`) keys: Alt+Left and Alt+Right, and a keyboard's
+/// own Back and Forward keys.
+/// Whether the link being opened in a new window was Shift+clicked (without Ctrl,
+/// which opens a tab): it goes to the link preview. The page reports the click after
+/// the fact, so the keys are read as they are now.
+fn glance_click() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+    let held = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe {
+        GetAsyncKeyState(vk.0 as i32) < 0
+    };
+    held(VK_SHIFT) && !held(VK_CONTROL)
+}
+
+pub fn history_key(key: u32) -> Option<bool> {
+    use crate::customization::MOD_ALT;
+    let mods = held_modifiers();
+    match (key, mods) {
+        (0x25, MOD_ALT) | (0xA6, 0) => Some(false),
+        (0x27, MOD_ALT) | (0xA7, 0) => Some(true),
+        _ => None,
+    }
+}
+
 pub fn forwarded_shortcut(key: u32) -> Option<&'static str> {
     use crate::customization::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
     let mods = held_modifiers();
@@ -840,6 +863,80 @@ pub fn play_media(core: &ICoreWebView2, tab: u64) {
     on_media(core, tab, PLAY, extra, "still-query", found, |_| {});
 }
 
+/// Lets the mouse's back button go on through the tab's trail once the engine's
+/// history has ended (the tab slept and woke since; see `browser::history_step`).
+/// When the page just loaded has a page before it in the trail, a listener in a script
+/// world of Still's own (pages cannot see it) opens that page on a back click, only
+/// when the page's own history has nothing to go back to.
+fn listen_for_back_button(core: &ICoreWebView2, tab: u64) {
+    let before = state::with(|browser| {
+        let trail = &browser.tab(tab)?.trail;
+        trail.len().checked_sub(2).map(|index| trail[index].clone())
+    })
+    .flatten();
+    let Some(before) = before else {
+        return;
+    };
+    let script = format!(
+        "addEventListener('mouseup',(e)=>{{if(e.button===3&&!navigation.canGoBack)location.href={}}},true)",
+        serde_json::Value::from(before)
+    );
+    devtools(
+        core,
+        "Page.getFrameTree",
+        serde_json::json!({}),
+        move |core, reply| {
+            let Some(frame) = reply
+                .as_ref()
+                .and_then(|reply| reply["frameTree"]["frame"]["id"].as_str())
+            else {
+                return;
+            };
+            let world = serde_json::json!({ "frameId": frame, "worldName": "still-history" });
+            devtools(
+                core,
+                "Page.createIsolatedWorld",
+                world,
+                move |core, reply| {
+                    let Some(context) = reply
+                        .as_ref()
+                        .and_then(|reply| reply["executionContextId"].as_i64())
+                    else {
+                        return;
+                    };
+                    let listen = serde_json::json!({ "contextId": context, "expression": script });
+                    devtools(core, "Runtime.evaluate", listen, |_, _| {});
+                },
+            );
+        },
+    );
+}
+
+/// Replaces each submenu holding a single item with that item.
+fn lift_lone_items(items: &ICoreWebView2ContextMenuItemCollection) -> windows::core::Result<()> {
+    let mut count = 0;
+    unsafe { items.Count(&mut count)? };
+    for index in 0..count {
+        let item = unsafe { items.GetValueAtIndex(index)? };
+        let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
+        unsafe { item.Kind(&mut kind)? };
+        if kind != COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU {
+            continue;
+        }
+        let children = unsafe { item.Children()? };
+        let mut inside = 0;
+        unsafe { children.Count(&mut inside)? };
+        if inside == 1 {
+            let only = unsafe { children.GetValueAtIndex(0)? };
+            unsafe {
+                items.RemoveValueAtIndex(index)?;
+                items.InsertValueAtIndex(index, &only)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Calls an engine protocol method, then `then` with the reply (`None` on failure).
 fn devtools(
     core: &ICoreWebView2,
@@ -1475,6 +1572,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
             let _ = controller2.SetDefaultBackgroundColor(background);
             let core2: ICoreWebView2_2 = core.cast()?;
+            let listener = core.clone();
             let mut loaded_token = 0;
             core2.add_DOMContentLoaded(
                 &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
@@ -1485,6 +1583,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                         B: 255,
                     };
                     let _ = controller2.SetDefaultBackgroundColor(white);
+                    listen_for_back_button(&listener, tab);
                     Ok(())
                 })),
                 &mut loaded_token,
@@ -1702,7 +1801,14 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 }
                 let mut key = 0;
                 args.VirtualKey(&mut key)?;
-                if let Some(action) = forwarded_shortcut(key) {
+                if key == 0x1B && browser::glance_tab() == Some(tab) && held_modifiers() == 0 {
+                    // Escape closes the link preview.
+                    args.SetHandled(true)?;
+                    browser::run(browser::Action::CloseGlance);
+                } else if let Some(forward) = history_key(key) {
+                    args.SetHandled(true)?;
+                    browser::history_step(Some(tab), forward, false);
+                } else if let Some(action) = forwarded_shortcut(key) {
                     args.SetHandled(true)?;
                     browser::shortcut(action, Some(tab));
                 } else if let (true, Some(sender)) = (is_zoom_reset(key), sender) {
@@ -1753,6 +1859,20 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
             )?;
         }
 
+        // A submenu left with a single item (Chromium's "More tools" holds only Share
+        // here) is replaced by that item.
+        if let Ok(core11) = core.cast::<ICoreWebView2_11>() {
+            core11.add_ContextMenuRequested(
+                &ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
+                    if let Some(args) = args {
+                        lift_lone_items(&args.MenuItems()?)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+
         // A popup the user opened with a size or position (sign-in, payment) becomes an
         // active tab still connected to its opener. Any other new window request becomes
         // a sleeping tab.
@@ -1774,10 +1894,12 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                     has_size.as_bool() || has_position.as_bool()
                 });
                 let web = matches!(url.scheme(), "http" | "https");
-                if user_initiated.as_bool() && sized && web {
+                if user_initiated.as_bool() && web && glance_click() {
+                    browser::open_glance(url, tab);
+                } else if user_initiated.as_bool() && sized && web {
                     browser::open_popup(tab, url, args.clone(), args.GetDeferral()?);
                 } else {
-                    browser::queue_sleeping_tab(url, Some(tab));
+                    browser::queue_sleeping_tab(url, Some(tab), user_initiated.as_bool());
                 }
                 Ok(())
             })),

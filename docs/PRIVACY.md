@@ -173,8 +173,14 @@ abandoned profiles are removed before a later session starts.
   gets YouTube's own dark-theme cookie (`PREF=f6=40000000`, no identifier) before it
   is drawn, so it opens dark instead of flashing white. It is deleted with every other
   cookie when Still closes.
-- Cookie banners are answered with "reject" where a plain reject button exists;
-  "accept or pay" walls are left alone.
+- Cookie banners are answered with "reject" where a plain reject control exists
+  (a button, or a clickable label inside the banner); "accept or pay" walls are left
+  alone.
+- Going back after a tab slept uses the pages Still remembers for that tab, kept in
+  memory only and gone when the tab or Still closes. For the mouse's back button, a
+  one-line listener runs in a separate script world the page cannot see or reach; it
+  holds only the previous address and acts only when the page has no history of its
+  own.
 - Age gates that only ask visitors to declare their age (a "Yes, I'm 18" button or a
   birth-date form) are answered with 1 January 2000, and an empty country list in
   them with the United States. Mature-content notices such as Twitch's ("Start

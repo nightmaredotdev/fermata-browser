@@ -147,6 +147,27 @@ pub fn close() {
     }
 }
 
+/// Moves the window so its strip sits under the pointer, while a tab torn off the
+/// main window is still being dragged.
+pub fn follow_pointer(point: POINT) {
+    let Some(hwnd) = hwnd() else {
+        return;
+    };
+    let mut rect = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut rect);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            point.x - (rect.right - rect.left) / 2,
+            point.y - scaled(hwnd, STRIP) / 2,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 fn remember_place(hwnd: HWND) {
     let mut rect = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {

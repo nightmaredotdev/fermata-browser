@@ -89,6 +89,11 @@ mod native {
     const EM_SETCUEBANNER: u32 = 0x1501;
     const WM_MOUSELEAVE: u32 = 0x02a3;
     const TOAST_TIMER: usize = 1;
+    /// Redraws the loading line while it moves.
+    const LOAD_TIMER: usize = 2;
+    const LOAD_FRAME_MS: u32 = 50;
+    /// How long the full line stays once the page has loaded.
+    const LOAD_DONE_MS: u128 = 250;
     const TOAST_FOR_MS: u32 = 3200;
     const LIVE_TAB_PRESETS: [usize; 4] = [1, 2, 4, 8];
 
@@ -194,9 +199,16 @@ mod native {
         pressed: Hit,
         tracking: bool,
         toast: Option<String>,
+        /// The loading line: since when the active page loads (and which tab), and
+        /// since when it has finished, while the line fills and goes.
+        load_started: Option<(u64, std::time::Instant)>,
+        load_done: Option<std::time::Instant>,
         last_click: Option<(i32, i32, i32)>,
         /// A pressed tab: its id, where the press started, and whether it is being dragged.
         drag: Option<(u64, POINT, bool)>,
+        /// The dragged tab left the window and went to picture-in-picture, which
+        /// follows the pointer until the button is let go.
+        torn: bool,
         /// Where the split's tabs are drawn together, as last painted.
         group: Option<RECT>,
         /// The last press on a tab: when, and which tab, to notice a double-click.
@@ -480,6 +492,7 @@ mod native {
     pub fn refresh() {
         post(WM_TABS);
         crate::pip::repaint();
+        crate::glance::repaint();
     }
 
     /// Draws the tab or history list: rows like tabs (dot and title, the site muted at
@@ -577,11 +590,24 @@ mod native {
     /// Draws the picture-in-picture window's strip like the active tab: its dot (hollow
     /// while loading) and title, which hides when the window is too narrow for it.
     pub fn paint_pip_strip(dc: HDC, strip: RECT, label_text: Option<String>, dpi: u32) {
+        let id = crate::browser::pip_tab().unwrap_or(u64::MAX);
+        paint_tab_strip(dc, strip, id, label_text, dpi, true);
+    }
+
+    /// A strip showing a tab like the active one in the toolbar: dot, sound and title.
+    /// `pip` marks the picture-in-picture strip, whose sound controls are clickable.
+    pub fn paint_tab_strip(
+        dc: HDC,
+        strip: RECT,
+        id: u64,
+        label_text: Option<String>,
+        dpi: u32,
+        pip: bool,
+    ) {
         let palette = DARK;
         let background = palette.active_tab;
         let s = |value: f64| px(dpi, value);
         let tab = state::with(|browser| {
-            let id = browser.pip?;
             browser
                 .tabs
                 .iter()
@@ -594,7 +620,9 @@ mod native {
             FillRect(dc, &strip, brush);
             let _ = DeleteObject(brush.into());
         }
-        PIP_SOUND.set(None);
+        if pip {
+            PIP_SOUND.set(None);
+        }
         let Some(tab) = tab else {
             return;
         };
@@ -610,7 +638,9 @@ mod native {
             draw_dot(ui, dc, &tab, center_x, center_y, palette.ink, halo, dpi);
             let sound = tab.audible || tab.muted || tab.paused;
             let zones = sound.then(|| draw_sound(dc, &tab, center_x, strip, palette.ink, dpi));
-            PIP_SOUND.set(zones.map(|zones| (tab.id, zones)));
+            if pip {
+                PIP_SOUND.set(zones.map(|zones| (tab.id, zones)));
+            }
             let label = RECT {
                 left: strip.left + s(29.0) + if sound { s(SOUND_WIDTH) } else { 0 },
                 right: strip.right - s(14.0),
@@ -1212,8 +1242,11 @@ mod native {
                 pressed: Hit::None,
                 tracking: false,
                 toast: None,
+                load_started: None,
+                load_done: None,
                 last_click: None,
                 drag: None,
+                torn: false,
                 group: None,
                 last_tab_click: None,
                 mode: Mode::Address,
@@ -1465,7 +1498,13 @@ mod native {
             }
             WM_CAPTURECHANGED => {
                 // The drag was cut short, for example by a menu or Alt+Tab.
-                if with(|ui| ui.drag.take()).flatten().is_some() {
+                if with(|ui| {
+                    ui.torn = false;
+                    ui.drag.take()
+                })
+                .flatten()
+                .is_some()
+                {
                     crate::split::show_preview(None);
                 }
             }
@@ -1483,6 +1522,24 @@ mod native {
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
                 with(|ui| ui.scroll -= delta * px(ui.dpi, 100.0) / WHEEL_DELTA as i32);
+                invalidate(hwnd);
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == LOAD_TIMER => {
+                let finished = with(|ui| {
+                    let over = ui
+                        .load_done
+                        .is_some_and(|done| done.elapsed().as_millis() > LOAD_DONE_MS);
+                    if over {
+                        ui.load_started = None;
+                        ui.load_done = None;
+                    }
+                    over || ui.load_started.is_none()
+                })
+                .unwrap_or(true);
+                if finished {
+                    let _ = KillTimer(Some(hwnd), LOAD_TIMER);
+                }
                 invalidate(hwnd);
                 return LRESULT(0);
             }
@@ -1573,8 +1630,51 @@ mod native {
             dragging.then_some(*id)
         })
         .flatten();
-        if let Some(id) = dragged {
-            crate::split::show_preview(crate::split::drop_at(id, point).as_ref());
+        let Some(id) = dragged else {
+            return;
+        };
+        let mut window = RECT::default();
+        let _ = GetWindowRect(crate::window::hwnd(), &mut window);
+        let torn = with(|ui| ui.torn).unwrap_or(false);
+        if torn {
+            crate::pip::follow_pointer(point);
+            return;
+        }
+        if !inside(&window, point.x, point.y) {
+            // Out of the window: the tab goes to picture-in-picture at once, and the
+            // window follows the pointer.
+            // The move is queued, so the window follows from the next pointer move on.
+            crate::split::show_preview(None);
+            if crate::browser::pip_tab() != Some(id) {
+                browser::run(Action::Pip(Some(id)));
+            }
+            with(|ui| ui.torn = true);
+            return;
+        }
+        // Along the strip, the tab takes the place of the one under the pointer.
+        let mut client = point;
+        let over = with(|ui| {
+            let _ = ScreenToClient(ui.hwnd, &mut client);
+            if client.y < 0 || client.y >= px(ui.dpi, HEIGHT) {
+                return None;
+            }
+            let Hit::Tab(index) = hit_at(ui, client.x, client.y) else {
+                return Some(None);
+            };
+            let target = ui.tabs.get(index)?;
+            let dragged = ui.tabs.iter().find(|tab| tab.id == id)?;
+            // Tabs of a split move with their group, not one by one.
+            Some((target.id != id && !target.grouped && !dragged.grouped).then_some(target.id))
+        })
+        .flatten();
+        match over {
+            Some(target) => {
+                crate::split::show_preview(None);
+                if let Some(target) = target {
+                    browser::move_tab(id, target);
+                }
+            }
+            None => crate::split::show_preview(crate::split::drop_at(id, point).as_ref()),
         }
     }
 
@@ -1646,6 +1746,8 @@ mod native {
     }
 
     unsafe fn left_up(hwnd: HWND, x: i32, y: i32) {
+        // Read before the capture is released, which clears it.
+        let torn = with(|ui| std::mem::take(&mut ui.torn)).unwrap_or(false);
         let drag = with(|ui| {
             let drag = ui.drag.take();
             if drag.is_some_and(|(_, _, dragging)| dragging) {
@@ -1656,6 +1758,18 @@ mod native {
         .flatten();
         if drag.is_some() {
             let _ = ReleaseCapture();
+        }
+        if let (Some((id, _, true)), true) = (drag, torn) {
+            // Torn off into picture-in-picture: dropped back over the main window, it
+            // returns there.
+            let mut point = POINT::default();
+            let mut window = RECT::default();
+            let _ = GetCursorPos(&mut point);
+            let _ = GetWindowRect(crate::window::hwnd(), &mut window);
+            if inside(&window, point.x, point.y) && crate::browser::pip_tab() == Some(id) {
+                browser::run(Action::Pip(Some(id)));
+            }
+            return;
         }
         if let Some((id, _, true)) = drag {
             // A split tab dropped on the strip outside its group leaves the split.
@@ -1742,6 +1856,24 @@ mod native {
             let text = ((switched || !ui.focused || !typed) && ui.mode == Mode::Address)
                 .then_some(address);
             let room = zoom_room(ui);
+            // The loading line follows the active page.
+            let loading = active.filter(|tab| tab.loading).map(|tab| tab.id);
+            let animate = match (loading, ui.load_started) {
+                (Some(id), Some((started, _))) if id == started && ui.load_done.is_none() => false,
+                (Some(id), _) => {
+                    ui.load_started = Some((id, std::time::Instant::now()));
+                    ui.load_done = None;
+                    true
+                }
+                (None, Some(_)) if ui.load_done.is_none() => {
+                    ui.load_done = Some(std::time::Instant::now());
+                    true
+                }
+                _ => false,
+            };
+            if animate {
+                SetTimer(Some(ui.hwnd), LOAD_TIMER, LOAD_FRAME_MS, None);
+            }
             ui.tabs = tabs;
             (ui.edit, text, room != zoom_room(ui))
         });
@@ -1900,6 +2032,10 @@ mod native {
             browser::shortcut(action, None);
             return true;
         }
+        if let Some(forward) = crate::privacy::history_key(key) {
+            browser::history_step(None, forward, false);
+            return true;
+        }
         let ctrl = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
         let shift = GetKeyState(i32::from(VK_SHIFT.0)) < 0;
         let mode = with(|ui| ui.mode).unwrap_or(Mode::Address);
@@ -2053,6 +2189,17 @@ mod native {
             &mut config.privacy.hide_from_capture
         }),
     ];
+    /// The group a switch is listed in: privacy (0), connection (1), pages (2) or
+    /// performance (3).
+    fn switch_group(id: usize) -> usize {
+        match id {
+            33 | 36 | 41 => 1,
+            35 | 40 => 2,
+            32 => 3,
+            _ => 0,
+        }
+    }
+
     // Menu items that are not switches.
     const BOOKMARK_PAGE: usize = 100;
     const BOOKMARKS: usize = 101;
@@ -2185,6 +2332,15 @@ mod native {
         ) else {
             return;
         };
+        // The settings, in groups, so the menu's first level stays short.
+        let (Ok(privacy_menu), Ok(connection_menu), Ok(pages_menu), Ok(performance_menu)) = (
+            CreatePopupMenu(),
+            CreatePopupMenu(),
+            CreatePopupMenu(),
+            CreatePopupMenu(),
+        ) else {
+            return;
+        };
         let item = |checked: bool| {
             if checked {
                 MF_STRING | MF_CHECKED
@@ -2288,30 +2444,24 @@ mod native {
             );
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(
-            menu,
-            MF_POPUP,
-            live_tabs.0 as usize,
-            &HSTRING::from(format!("Tabs kept in RAM{}", mark(live_tabs_changed))),
-        );
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        for (index, (id, label, field)) in SWITCHES.into_iter().enumerate() {
-            // A separator between blocking and rendering, and the privacy switches.
-            if index == 3 {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            }
+        // Each switch in its group: privacy, connection, pages, performance.
+        let mut changed_in = [false; 4];
+        let groups = [privacy_menu, connection_menu, pages_menu, performance_menu];
+        for (id, label, field) in SWITCHES {
+            let group = switch_group(id);
             let on = *field(&mut config);
             let changed = on != *field(&mut defaults);
+            changed_in[group] |= changed;
             let _ = AppendMenuW(
-                menu,
+                groups[group],
                 item(on),
                 id,
                 &HSTRING::from(format!("{label}{}", mark(changed))),
             );
         }
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(privacy_menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
-            menu,
+            privacy_menu,
             MF_POPUP,
             permissions.0 as usize,
             &HSTRING::from(format!(
@@ -2319,6 +2469,14 @@ mod native {
                 mark(permissions_changed)
             )),
         );
+        changed_in[0] |= permissions_changed;
+        let _ = AppendMenuW(
+            performance_menu,
+            MF_POPUP,
+            live_tabs.0 as usize,
+            &HSTRING::from(format!("Tabs kept in RAM{}", mark(live_tabs_changed))),
+        );
+        changed_in[3] |= live_tabs_changed;
 
         let mut known_engine = false;
         for (index, (name, template)) in SEARCH_ENGINES.iter().enumerate() {
@@ -2386,11 +2544,22 @@ mod native {
             MF_POPUP
         };
         let _ = AppendMenuW(
-            menu,
+            privacy_menu,
             exceptions_flags,
             exceptions_menu.0 as usize,
             w!("Site exceptions (click one to undo it)"),
         );
+        for (group, label) in ["Privacy", "Connection", "Pages", "Performance"]
+            .into_iter()
+            .enumerate()
+        {
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                groups[group].0 as usize,
+                &HSTRING::from(format!("{label}{}", mark(changed_in[group]))),
+            );
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             menu,
@@ -2924,6 +3093,26 @@ mod native {
             },
             palette.stroke(),
         );
+        // The loading line along the bottom: it eases towards 80% while the page loads
+        // (pages do not say how far along they are), then fills and goes.
+        if let Some((_, started)) = ui.load_started {
+            let seconds = started.elapsed().as_secs_f64();
+            let progress = match ui.load_done {
+                Some(_) => 1.0,
+                None => 0.1 + 0.7 * (1.0 - (-seconds / 2.0).exp()),
+            };
+            fill(
+                dc,
+                RECT {
+                    left: 0,
+                    // A dark pixel below keeps it apart from a white page.
+                    top: height - line - s(2.0).max(2),
+                    right: (f64::from(width) * progress) as i32,
+                    bottom: height - line,
+                },
+                palette.ink,
+            );
+        }
 
         // Address pill, with a ring while the address box has focus.
         if ui.focused {

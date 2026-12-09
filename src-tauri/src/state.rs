@@ -52,6 +52,12 @@ pub struct Tab {
     /// An isolated tab's cookie jar: its own, kept only in memory and thrown away when
     /// the last tab using it closes. Tabs it opens share it.
     pub jar: Option<u64>,
+    /// Opened from a link and not looked at yet: it loads at once and stays awake
+    /// (outside the live-tab limit) until it has been shown.
+    pub unseen: bool,
+    /// The pages this tab went through, oldest first, ending with the current one.
+    /// The engine's own history ends when a sleeping tab wakes; this lets Back go on.
+    pub trail: Vec<String>,
 }
 
 impl Tab {
@@ -73,6 +79,8 @@ impl Tab {
             heard: None,
             paused: false,
             jar: None,
+            unseen: false,
+            trail: Vec::new(),
         }
     }
 
@@ -151,6 +159,8 @@ pub struct Browser {
     /// The tab shown in the picture-in-picture window: never the active tab and never
     /// part of the split.
     pub pip: Option<u64>,
+    /// The tab in the link preview (see `glance`), if one is open.
+    pub glance: Option<u64>,
     pub closing: bool,
 }
 
@@ -174,6 +184,7 @@ impl Browser {
             fullscreen: None,
             split: None,
             pip: None,
+            glance: None,
             closing: false,
         };
         browser.set_config(config);
@@ -205,7 +216,7 @@ impl Browser {
         // The tab in the picture-in-picture window has left the strip.
         self.tabs
             .iter()
-            .filter(|tab| self.pip != Some(tab.id))
+            .filter(|tab| self.pip != Some(tab.id) && self.glance != Some(tab.id))
             .map(|tab| {
                 let mut dto = tab.dto();
                 dto.paired = !tab.active && split.is_some_and(|split| split.has(tab.id));
