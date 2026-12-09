@@ -20,6 +20,29 @@ and every process it started, three runs each.
 With software rendering on, a page uses roughly 47–173 MB less, at five to eight
 times the CPU while scrolling or playing video.
 
+## Measured again (2026-12-09)
+
+Same machine and engine (WebView2 158), 1.0.0-beta.8 plus the changes after it,
+built with the size-optimized standard library (595 KB exe). Default settings, three
+runs each unless noted.
+
+| Situation | Private | Working set |
+|---|---|---|
+| Empty tab, idle | 2.2–2.3 MB, 1 process | 12 MB |
+| Wikipedia article, 15 s after loading | 293–295 MB | 498–504 MB |
+| Wikipedia article, settled (45 s and later, one run) | 226 MB | 418 MB |
+| Wikipedia article, blocking off, 15 s | 204–213 MB | 381–386 MB |
+| YouTube stream playing in a background tab, Wikipedia shown | 842–850 MB | 1012–1026 MB |
+| Same, hidden live pages at the low memory target | 831–858 MB | 851–860 MB |
+
+- uBlock Origin Lite wakes its own process (about 44 MB) while a page loads; it
+  exits after about 30 seconds idle. Settled, blocking costs about 20 MB.
+- The low memory target does not lower what a hidden page holds, but the engine moves
+  its idle parts out of physical memory: about 160 MB less RAM in use in the
+  background-stream case, and the page shows again at once.
+- A hidden YouTube page keeps its GPU process at about 300 MB: the engine still
+  decodes the video while only its sound is heard.
+
 ## Defaults
 
 - One live content tab (`maxLiveTabs: 1`); a split (up to four pages) counts as one,
@@ -27,7 +50,8 @@ times the CPU while scrolling or playing video.
 - Unload inactive tabs after 60 seconds.
 - Unload an inactive tab when Windows reports at least 85% memory load or 1 GB or
   less available memory.
-- Pause background media and CSS animations before hiding a page that stays live.
+- Pause background media and CSS animations before hiding a page that stays live,
+  and set it to the engine's low memory target until it is shown again.
   A page over the live-tab limit is closed directly instead. The exceptions stay
   awake: a page playing sound (unmuted) keeps playing, until a minute after it stops,
   and an isolated tab, whose in-memory cookie jar sleeping would empty, costs its
