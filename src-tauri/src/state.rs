@@ -55,6 +55,8 @@ pub struct Tab {
     /// Opened from a link and not looked at yet: it loads at once and stays awake
     /// (outside the live-tab limit) until it has been shown.
     pub unseen: bool,
+    /// Hidden and suspended by the engine (scripts and timers stopped) until shown.
+    pub frozen: bool,
     /// The pages this tab went through, oldest first, ending with the current one.
     /// The engine's own history ends when a sleeping tab wakes; this lets Back go on.
     pub trail: Vec<String>,
@@ -80,6 +82,7 @@ impl Tab {
             paused: false,
             jar: None,
             unseen: false,
+            frozen: false,
             trail: Vec::new(),
         }
     }

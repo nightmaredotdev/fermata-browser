@@ -197,6 +197,11 @@ fn first_place() -> RECT {
     }
 }
 
+/// Whether the player shows in place of the page.
+pub fn player_shown() -> bool {
+    PLAYER.get()
+}
+
 /// Where the page goes inside the window: nowhere while the player shows.
 pub fn page_rect() -> RECT {
     let area = area();
@@ -261,7 +266,7 @@ fn update_layout(hwnd: HWND) {
     }
     let player = has_sound() && client.bottom < scaled(hwnd, PLAYER_BELOW);
     if PLAYER.replace(player) != player {
-        browser::resize_views();
+        browser::player_changed();
         unsafe {
             if player {
                 browser::read_pip_volume();

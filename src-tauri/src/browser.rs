@@ -963,8 +963,122 @@ pub fn active_view() -> Option<(u64, View)> {
     .flatten()
 }
 
+/// How long a hidden page may keep running after it was hidden or finished loading,
+/// so what it does right after loading (refusing a cookie banner) gets done.
+const FREEZE_AFTER_MS: u32 = 10_000;
+
+/// Hidden live pages with nothing to do are suspended: their scripts and timers stop
+/// until they are shown. Pages that have played sound (whose sound controls in the
+/// strip run scripts in them), loading, in the picture-in-picture window or the link
+/// preview keep running.
+fn arm_freeze() {
+    window::set_timer(window::FREEZE_TIMER, FREEZE_AFTER_MS);
+}
+
+pub fn freeze_timer() {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows::core::Interface;
+    window::kill_timer(window::FREEZE_TIMER);
+    let views = state::with(|browser| {
+        let (pip, glance) = (browser.pip, browser.glance);
+        browser
+            .tabs
+            .iter_mut()
+            .filter(|tab| {
+                !tab.shown
+                    && !tab.loading
+                    && !tab.frozen
+                    && !tab.audible
+                    && !tab.paused
+                    && tab.heard.is_none()
+                    && pip != Some(tab.id)
+                    && glance != Some(tab.id)
+            })
+            .filter_map(|tab| {
+                let view = tab.live_view()?;
+                tab.frozen = true;
+                Some(view)
+            })
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    for view in views {
+        if let Ok(core) = view.core.cast::<ICoreWebView2_3>() {
+            unsafe {
+                let _ =
+                    core.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// The engine runs in Windows' efficiency mode (see `minimized`).
+    static EFFICIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While the window is minimized and nothing plays, the engine's processes and Still's
+/// own run in Windows' efficiency mode (EcoQoS): Windows runs them on slower, more
+/// efficient cores and clock speeds. Restoring the window, or a page starting to play
+/// sound, ends it.
+pub fn minimized(on: bool) {
+    let quiet = state::with(|browser| {
+        browser.pip.is_none() && !browser.tabs.iter().any(|tab| tab.audible && !tab.muted)
+    })
+    .unwrap_or(false);
+    let want = on && quiet;
+    if EFFICIENT.replace(want) != want {
+        set_efficiency(want);
+    }
+}
+
+fn set_efficiency(on: bool) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, ProcessPowerThrottling, SetProcessInformation,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE, PROCESS_SET_INFORMATION,
+    };
+    // Off hands the choice back to Windows rather than forcing full speed.
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: if on {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+        StateMask: if on {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+    };
+    let apply = |process| unsafe {
+        let _ = SetProcessInformation(
+            process,
+            ProcessPowerThrottling,
+            &state as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+    };
+    apply(unsafe { GetCurrentProcess() });
+    for id in engine::process_ids() {
+        if let Ok(process) = unsafe { OpenProcess(PROCESS_SET_INFORMATION, false, id) } {
+            apply(process);
+            unsafe {
+                let _ = CloseHandle(process);
+            }
+        }
+    }
+}
+
 /// A page started or stopped playing sound.
 pub fn audio_changed(id: u64, playing: bool) {
+    // Sound needs full speed.
+    if playing && EFFICIENT.replace(false) {
+        set_efficiency(false);
+    }
     let changed = state::with(|browser| {
         let tab = browser.tab(id)?;
         let changed = tab.audible != playing;
@@ -1611,24 +1725,37 @@ fn sync_views() {
         let shown = shown_ids(browser);
         let fullscreen = browser.fullscreen;
         let pip = browser.pip;
+        // The picture-in-picture page is hidden behind its player, which reads it
+        // through the engine.
+        let player = pip::player_shown();
         browser
             .tabs
             .iter_mut()
             .filter_map(|tab| {
+                let in_pip = pip == Some(tab.id);
                 let want = shown.contains(&tab.id)
                     && !tab.is_empty()
-                    && (fullscreen.is_none_or(|id| id == tab.id) || pip == Some(tab.id));
+                    && (fullscreen.is_none_or(|id| id == tab.id) || in_pip)
+                    && !(in_pip && player);
                 let view = tab.live_view()?;
-                // A page playing sound keeps playing in the background.
-                let playing = tab.audible && !tab.muted;
+                // A page playing sound keeps playing in the background, and the
+                // player's page keeps playing (or staying paused) as it was.
+                let playing = (tab.audible && !tab.muted) || in_pip;
                 (tab.shown != want).then(|| {
                     tab.shown = want;
+                    if want {
+                        // The engine resumes a suspended page when it is shown.
+                        tab.frozen = false;
+                    }
                     (view, want, playing)
                 })
             })
             .collect::<Vec<_>>()
     })
     .unwrap_or_default();
+    if changes.iter().any(|(_, show, _)| !show) {
+        arm_freeze();
+    }
     for (view, show, playing) in changes {
         unsafe {
             if show {
@@ -1782,7 +1909,12 @@ fn close_tab(id: u64, remember: bool) {
         });
         let forget = browser.config.privacy.forget_closed_sites;
         // Not through the closing page: it is gone before the cookie list arrives.
-        let through = browser.tabs.iter().find_map(Tab::live_view);
+        // A frozen page would hold the request until it is shown.
+        let through = browser
+            .tabs
+            .iter()
+            .filter(|tab| !tab.frozen)
+            .find_map(Tab::live_view);
         Some((
             tab.live_view(),
             next,
@@ -2169,6 +2301,12 @@ fn view_rect(id: u64) -> RECT {
 }
 
 /// Keeps live views sized to the window; called when the window resizes.
+/// The picture-in-picture window switched between the page and the player.
+pub fn player_changed() {
+    resize_views();
+    sync_views();
+}
+
 pub fn resize_views() {
     glance::place();
     let views = state::with(|browser| {
@@ -2280,6 +2418,7 @@ pub fn page_started(id: u64) {
     state::with(|browser| {
         if let Some(tab) = browser.tab(id) {
             tab.loading = true;
+            tab.frozen = false;
         }
     });
     toolbar::refresh();
@@ -2291,6 +2430,9 @@ pub fn page_finished(id: u64) {
         tab.loading = false;
         if tab.title.trim().is_empty() {
             tab.title = display_title_from_url(&tab.url);
+        }
+        if !tab.shown {
+            arm_freeze();
         }
         Some(tab.live_view())
     })
