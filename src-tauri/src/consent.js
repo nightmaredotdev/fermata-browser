@@ -34,8 +34,10 @@
   const quickLabel = (el) => tidy(el.textContent || el.value || el.getAttribute('aria-label') || labelledBy(el) || '');
   const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
 
-  // Some sites style plain elements as buttons (steam), so "btn" classes count too.
-  const BUTTONS = 'button,[role="button"],a,input[type="button"],input[type="submit"],[class*="btn" i]';
+  // Some sites style plain elements as buttons (steam), so "btn" classes count too, as
+  // do elements made clickable by a script framework (awwwards' "Reject all" is a
+  // <strong data-action="click->…">) or made focusable.
+  const BUTTONS = 'button,[role="button"],a,input[type="button"],input[type="submit"],[class*="btn" i],[onclick],[data-action*="click" i],[tabindex="0"]';
   const press = (button, text) => {
     if (clicked.has(button) || text.length > 40 || !REJECT.test(text) || PAID.test(text) || !visible(button)) return false;
     clicked.add(button);
@@ -49,6 +51,15 @@
       if (!TOPIC.test(box.textContent.slice(0, 4000))) continue;
       for (const button of box.querySelectorAll(BUTTONS)) {
         if (press(button, label(button))) {
+          hideBox(box);
+          return true;
+        }
+      }
+      // Plain text that is clickable (shows the hand pointer) and says exactly "reject
+      // all" or the like, as some banners have instead of buttons.
+      for (const text of box.querySelectorAll('span,strong,b,em,p,div,label,li')) {
+        if (text.children.length || !REJECT.test(quickLabel(text))) continue;
+        if (getComputedStyle(text).cursor === 'pointer' && press(text, label(text))) {
           hideBox(box);
           return true;
         }
