@@ -1,0 +1,18 @@
+# The release build of the exe, about a quarter smaller than a plain one:
+#   cargo build --release --config ../.cargo/small.toml   (from src-tauri)
+# The exe is then in src-tauri/target/x86_64-pc-windows-msvc/release. Nightly-only
+# (see rust-toolchain.toml); its flags add to those in config.toml.
+
+[build]
+# Building the standard library needs an explicit target. With one, these flags also
+# stay out of build scripts, which run on the prebuilt standard library.
+target = "x86_64-pc-windows-msvc"
+# A panic ends Still at once, without formatting a message or a backtrace no one sees
+# (Still has no console), which leaves that code out of the exe.
+rustflags = ['-Zunstable-options', '-Cpanic=immediate-abort']
+
+# The standard library is compiled with Still, for size, instead of the prebuilt one
+# (built for speed).
+[unstable]
+build-std = ["std", "panic_abort"]
+build-std-features = ["optimize_for_size"]
