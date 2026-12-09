@@ -19,7 +19,7 @@ use windows::core::{Interface, HSTRING, PCWSTR};
 /// Microsoft's experiment service or component updater on each start. Components such
 /// as the tracking prevention lists ship with WebView2 and update with it.
 const BASE_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-     --disable-variations-seed-fetch --disable-component-update";
+     --disable-variations-seed-fetch --disable-component-update --disk-cache-size=67108864";
 /// How long the engine outlives the last view, so quick tab switches do not restart it.
 const STOP_AFTER_MS: u32 = 3000;
 
@@ -45,6 +45,37 @@ thread_local! {
     static ENGINE: RefCell<Engine> = const {
         RefCell::new(Engine { phase: Phase::Off, waiting: Vec::new(), on_stopped: None })
     };
+}
+
+/// The engine's processes (browser, GPU, network, renderers...), while it runs.
+pub fn process_ids() -> Vec<u32> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment8;
+    let environment = ENGINE.with(|engine| match &engine.borrow().phase {
+        Phase::Ready(environment) => Some(environment.clone()),
+        _ => None,
+    });
+    let Some(Ok(environment)) =
+        environment.map(|environment| environment.cast::<ICoreWebView2Environment8>())
+    else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    unsafe {
+        let Ok(list) = environment.GetProcessInfos() else {
+            return ids;
+        };
+        let mut count = 0;
+        let _ = list.Count(&mut count);
+        for index in 0..count {
+            let mut id = 0;
+            if let Ok(info) = list.GetValueAtIndex(index) {
+                if info.ProcessId(&mut id).is_ok() && id > 0 {
+                    ids.push(id as u32);
+                }
+            }
+        }
+    }
+    ids
 }
 
 /// Calls `callback` with the running environment, starting the engine if needed.

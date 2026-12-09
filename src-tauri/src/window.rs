@@ -31,6 +31,7 @@ pub const DOWNLOAD_TIMER: usize = 7;
 pub const CYCLE_TIMER: usize = 8;
 pub const UBLOCK_TIMER: usize = 9;
 pub const PERMISSION_TIMER: usize = 10;
+pub const FREEZE_TIMER: usize = 11;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -375,6 +376,12 @@ unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_SIZE => {
+            // 1 is SIZE_MINIMIZED; 0 and 2 restored and maximized.
+            match wparam.0 {
+                1 => browser::minimized(true),
+                0 | 2 => browser::minimized(false),
+                _ => {}
+            }
             toolbar::resize();
             browser::resize_views();
             return LRESULT(0);
@@ -457,6 +464,7 @@ unsafe extern "system" fn window_proc(
                 CYCLE_TIMER => browser::cycle_timer(),
                 UBLOCK_TIMER => crate::ublock::poll(),
                 PERMISSION_TIMER => crate::privacy::ask_permissions(),
+                FREEZE_TIMER => browser::freeze_timer(),
                 _ => {}
             }
             return LRESULT(0);

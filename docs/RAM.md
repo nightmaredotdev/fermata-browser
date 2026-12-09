@@ -34,14 +34,25 @@ runs each unless noted.
 | Wikipedia article, blocking off, 15 s | 204–213 MB | 381–386 MB |
 | YouTube stream playing in a background tab, Wikipedia shown | 842–850 MB | 1012–1026 MB |
 | Same, hidden live pages at the low memory target | 831–858 MB | 851–860 MB |
+| YouTube stream in the picture-in-picture player, Wikipedia shown (one run) | 881 MB | 950–971 MB |
+| Same, the player's page hidden at the low memory target (one run) | 880 MB | 889 MB |
+| Five busy sites opened as background link tabs, a quiet page shown (one run) | 797 MB | 1,377–1,379 MB |
+| Same, the idle background pages frozen (one run) | 757–759 MB | 424–434 MB |
 
 - uBlock Origin Lite wakes its own process (about 44 MB) while a page loads; it
   exits after about 30 seconds idle. Settled, blocking costs about 20 MB.
 - The low memory target does not lower what a hidden page holds, but the engine moves
   its idle parts out of physical memory: about 160 MB less RAM in use in the
   background-stream case, and the page shows again at once.
-- A hidden YouTube page keeps its GPU process at about 300 MB: the engine still
-  decodes the video while only its sound is heard.
+- A hidden page playing video costs little CPU: the engine already stops decoding
+  frames no one sees (YouTube: 6.0 s of CPU per 30 s shown, about 1 s hidden, in a
+  background tab or behind the player). Its GPU process keeps about 300 MB.
+- Freezing idle hidden pages barely changes CPU, which the engine already throttles
+  to almost nothing (0.06 s per 30 s for the five tabs, 0.03 s frozen), but the engine
+  hands a frozen page's memory back to Windows: about 950 MB less RAM in use for those
+  five tabs. A frozen page shown again is current at once.
+- Dropping a hidden YouTube page to 144p freed only about 18 MB and none of the GPU
+  process, so Still does not do it.
 
 ## Defaults
 
@@ -52,6 +63,15 @@ runs each unless noted.
   less available memory.
 - Pause background media and CSS animations before hiding a page that stays live,
   and set it to the engine's low memory target until it is shown again.
+- Freeze (suspend) a hidden live page ten seconds after it was hidden or finished
+  loading, unless it has played sound, is loading, or is in the picture-in-picture
+  window or the link preview. Its scripts and timers stop until it is shown.
+- While the window is minimized and nothing plays, the engine and Still run in
+  Windows' efficiency mode (EcoQoS): slower, more efficient cores and clock speeds.
+  Windows applies it on Windows 11 and on laptops; on a Windows 10 desktop it does
+  nothing.
+- The engine's disk cache is capped at 64 MB. The profile is deleted on close, so a
+  larger cache would only help within one long session.
   A page over the live-tab limit is closed directly instead. The exceptions stay
   awake: a page playing sound (unmuted) keeps playing, until a minute after it stops,
   and an isolated tab, whose in-memory cookie jar sleeping would empty, costs its
