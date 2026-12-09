@@ -4,7 +4,7 @@
 
 use crate::{
     customization::{self, CustomizationConfig},
-    engine, memory, panel, pip, privacy,
+    engine, glance, memory, panel, pip, privacy,
     split::{self, Pane},
     state::{self, Browser, Tab, View, ViewState, HOME_URL},
     toolbar, window,
@@ -52,6 +52,8 @@ pub enum Action {
     CloseActive,
     /// A page closed its own window, such as a finished sign-in popup.
     ClosedByPage(u64),
+    /// Closes the link preview, if one is open.
+    CloseGlance,
     /// Returns keyboard focus to the active page.
     FocusPage,
     /// Opens typed text in the active tab.
@@ -169,12 +171,13 @@ pub fn perform(action: Action) {
 /// window, closing and the picture-in-picture shortcut apply to that page.
 pub fn shortcut(name: &str, from: Option<u64>) {
     let in_pip = from.filter(|id| pip_tab() == Some(*id));
+    let floating = in_pip.or(from.filter(|id| glance_tab() == Some(*id)));
     let action = match name {
         "focusAddress" => return toolbar::focus_address(),
         "customize" => return toolbar::show_settings(),
         "newTab" => Action::NewTab,
         "isolatedTab" => Action::NewIsolatedTab,
-        "closeTab" => in_pip.map_or(Action::CloseActive, Action::Close),
+        "closeTab" => floating.map_or(Action::CloseActive, Action::Close),
         "pictureInPicture" => Action::Pip(in_pip),
         "toggleMute" => Action::ToggleMute(in_pip),
         "find" => return toolbar::start_find(),
@@ -243,6 +246,12 @@ fn perform_inner(action: Action) -> Result<(), String> {
             }
         }
         Action::ClosedByPage(id) => close_tab(id, false),
+        Action::CloseGlance => {
+            if let Some(id) = glance_tab() {
+                close_tab(id, false);
+                focus_active();
+            }
+        }
         Action::FocusPage => {
             if let Some(id) = active_id() {
                 activate(id)?;
@@ -549,7 +558,77 @@ fn shown_ids(browser: &Browser) -> Vec<u64> {
         (None, None) => Vec::new(),
     };
     shown.extend(browser.pip);
+    shown.extend(browser.glance);
     shown
+}
+
+/// The tab in the link preview, if one is open.
+pub fn glance_tab() -> Option<u64> {
+    state::with(|browser| browser.glance).flatten()
+}
+
+/// Opens a link in the preview over the page (see `glance`), replacing the one open.
+/// The tab waits beside the page that opened it, kept out of the strip until it is
+/// kept.
+pub fn open_glance(url: Url, from: u64) {
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
+    if let Some(old) = glance_tab() {
+        close_tab(old, false);
+    }
+    let id = state::with(|browser| {
+        let index = browser.tabs.iter().position(|tab| tab.id == from)?;
+        let id = browser.next_id;
+        browser.next_id += 1;
+        let url = url.to_string();
+        let title = display_title_from_url(&url);
+        let mut tab = Tab::new(id, url, title, false);
+        tab.jar = jar_of(browser, Some(from));
+        tab.opener = Some(from);
+        browser.tabs.insert(index + 1, tab);
+        browser.glance = Some(id);
+        Some(id)
+    })
+    .flatten();
+    let Some(id) = id else {
+        return;
+    };
+    if glance::open().is_none() {
+        close_tab(id, false);
+        toolbar::toast("Could not open the preview.");
+        return;
+    }
+    request_view(id, None);
+    toolbar::refresh();
+}
+
+/// Keeps the previewed page as a normal tab in the main window.
+fn keep_glance(id: u64) {
+    let view = state::with(|browser| {
+        if browser.glance != Some(id) {
+            return None;
+        }
+        browser.glance = None;
+        Some(browser.tab(id).and_then(|tab| tab.live_view()))
+    })
+    .flatten();
+    let Some(view) = view else {
+        return;
+    };
+    if let Some(view) = view {
+        unsafe {
+            let _ = view.controller.SetIsVisible(false);
+            let _ = view.controller.SetParentWindow(window::hwnd());
+            let _ = view.controller.SetBounds(view_rect(id));
+        }
+        state::with(|browser| {
+            if let Some(tab) = browser.tab(id) {
+                tab.shown = false;
+            }
+        });
+    }
+    glance::close();
 }
 
 /// The tab in the picture-in-picture window, if it is open.
@@ -770,7 +849,7 @@ pub fn open_popup(
     let exists = state::with(|browser| browser.tabs.iter().any(|tab| tab.id == opener));
     if exists != Some(true) {
         popup.finish(None);
-        queue_sleeping_tab(url, None);
+        queue_sleeping_tab(url, None, false);
         return;
     }
     leave_fullscreen();
@@ -968,6 +1047,22 @@ fn change_volume(id: u64, step: f64, to: Option<f64>) {
     });
 }
 
+/// Moves a tab to where `target` is in the strip (after it when moving right, before it
+/// when moving left).
+pub fn move_tab(id: u64, target: u64) {
+    let moved = state::with(|browser| {
+        let from = browser.tabs.iter().position(|tab| tab.id == id)?;
+        let to = browser.tabs.iter().position(|tab| tab.id == target)?;
+        let tab = browser.tabs.remove(from);
+        browser.tabs.insert(to, tab);
+        Some(())
+    })
+    .flatten();
+    if moved.is_some() {
+        toolbar::refresh();
+    }
+}
+
 /// The picture-in-picture tab and its view.
 fn pip_view() -> Option<(u64, View)> {
     state::with(|browser| {
@@ -1060,7 +1155,7 @@ fn cycle_rows(browser: &Browser) -> Vec<Vec<u64>> {
     let mut rows: Vec<Vec<u64>> = Vec::new();
     let mut last_grouped = false;
     for tab in &browser.tabs {
-        if browser.pip == Some(tab.id) {
+        if browser.pip == Some(tab.id) || browser.glance == Some(tab.id) {
             continue;
         }
         let grouped = browser
@@ -1357,7 +1452,9 @@ fn open_history(url: &str) -> Result<(), String> {
         browser
             .tabs
             .iter()
-            .find(|tab| tab.url == url && browser.pip != Some(tab.id))
+            .find(|tab| {
+                tab.url == url && browser.pip != Some(tab.id) && browser.glance != Some(tab.id)
+            })
             .map(|tab| tab.id)
     })
     .flatten();
@@ -1373,6 +1470,11 @@ fn open_history(url: &str) -> Result<(), String> {
 
 /// The window a tab's view lives in: the picture-in-picture window or the main one.
 fn parent_of(id: u64) -> windows::Win32::Foundation::HWND {
+    if glance_tab() == Some(id) {
+        if let Some(panel) = glance::hwnd() {
+            return panel;
+        }
+    }
     pip_tab()
         .filter(|pip| *pip == id)
         .and_then(|_| pip::hwnd())
@@ -1474,7 +1576,7 @@ fn view_created(
         });
     }
     sync_views();
-    if active_id() == Some(id) && url != HOME_URL {
+    if (active_id() == Some(id) || glance_tab() == Some(id)) && url != HOME_URL {
         focus_active();
     }
     after_change();
@@ -1548,9 +1650,13 @@ fn close_empty_views(include_active: bool) {
 
 /// Moves keyboard focus to the active page, or to the address box for an empty tab.
 fn focus_active() {
+    // The link preview, while open, has the focus.
     let view = state::with(|browser| {
-        browser
-            .active()
+        let glanced = browser
+            .glance
+            .and_then(|id| browser.tabs.iter().find(|tab| tab.id == id));
+        glanced
+            .or(browser.active())
             .filter(|tab| tab.shown)
             .and_then(Tab::live_view)
     })
@@ -1633,6 +1739,10 @@ fn close_tab(id: u64, remember: bool) {
         if was_pip {
             browser.pip = None;
         }
+        if browser.glance == Some(tab.id) {
+            browser.glance = None;
+            glance::close();
+        }
         // A closed tab leaves the split; the tab beside it takes its space.
         let partner = browser
             .split
@@ -1685,8 +1795,14 @@ fn close_tab(id: u64, remember: bool) {
 }
 
 fn activate(id: u64) -> Result<(), String> {
-    // Showing the tab in the picture-in-picture window brings it back.
+    // Showing the tab in the picture-in-picture window brings it back; showing the
+    // previewed one keeps it, and showing any other closes the preview.
     bring_back(id);
+    match glance_tab() {
+        Some(glanced) if glanced == id => keep_glance(id),
+        Some(glanced) => close_tab(glanced, false),
+        None => {}
+    }
     let switched = state::with(|browser| {
         let index = browser.tabs.iter().position(|tab| tab.id == id)?;
         let was_active = browser.tabs[index].active;
@@ -1695,6 +1811,7 @@ fn activate(id: u64) -> Result<(), String> {
         }
         let tab = &mut browser.tabs[index];
         tab.active = true;
+        tab.unseen = false;
         tab.last_active = Instant::now();
         Some(!was_active)
     })
@@ -1894,7 +2011,12 @@ fn sleep_pass() -> bool {
             .tabs
             .iter()
             .filter(live)
-            .filter(|tab| !in_split(tab) && pip != Some(tab.id))
+            .filter(|tab| {
+                !in_split(tab)
+                    && pip != Some(tab.id)
+                    && browser.glance != Some(tab.id)
+                    && !tab.unseen
+            })
             .count()
             + usize::from(browser.tabs.iter().filter(live).any(in_split));
         let overflow = live_count.saturating_sub(max_live);
@@ -1956,9 +2078,11 @@ fn idle_since(tab: &Tab) -> Instant {
 /// of an open popup and its opener.
 fn can_sleep(browser: &Browser, tab: &Tab) -> bool {
     !tab.active
+        && !tab.unseen
         && !(tab.audible && !tab.muted)
         && tab.jar.is_none()
         && browser.pip != Some(tab.id)
+        && browser.glance != Some(tab.id)
         && !browser.shown_split().is_some_and(|split| split.has(tab.id))
         && tab.has_view()
         && !tab.is_empty()
@@ -2005,6 +2129,9 @@ pub fn sleep_timer() {
 /// The area a tab's view covers: below the toolbar (its half of it in a split), or the
 /// whole window in fullscreen.
 fn view_rect(id: u64) -> RECT {
+    if glance_tab() == Some(id) {
+        return glance::page_rect();
+    }
     let (fullscreen, split) =
         state::with(|browser| (browser.fullscreen == Some(id), browser.split.clone()))
             .unwrap_or((false, None));
@@ -2021,6 +2148,7 @@ fn view_rect(id: u64) -> RECT {
 
 /// Keeps live views sized to the window; called when the window resizes.
 pub fn resize_views() {
+    glance::place();
     let views = state::with(|browser| {
         browser
             .tabs
@@ -2038,6 +2166,7 @@ pub fn resize_views() {
 
 /// WebView2 places its own popups (select lists, tooltips) from the window position.
 pub fn window_moved() {
+    glance::place();
     let views = state::with(|browser| {
         browser
             .tabs
@@ -2056,6 +2185,10 @@ pub fn window_moved() {
 /// Shows a page's fullscreen element, such as a video, over the whole screen, or
 /// restores the window when the page leaves fullscreen.
 pub fn set_fullscreen(id: u64, on: bool) {
+    // A previewed page going fullscreen is kept as a tab; any other closes the preview.
+    if on && glance_tab().is_some() {
+        let _ = activate(id);
+    }
     let changed = state::with(|browser| {
         let active = browser.active().is_some_and(|tab| tab.id == id);
         let paired = browser.shown_split().is_some_and(|split| split.has(id));
@@ -2185,6 +2318,7 @@ pub fn address_changed(id: u64, url: &Url) {
     state::with(|browser| {
         let title = browser.tab(id).map(|tab| {
             tab.url = url.to_string();
+            step_trail(&mut tab.trail, url.as_str());
             tab.title.clone()
         });
         // An isolated tab's pages stay out of the history, as in a private window.
@@ -2194,6 +2328,63 @@ pub fn address_changed(id: u64, url: &Url) {
         }
     });
     toolbar::refresh();
+}
+
+/// The most pages a tab's trail holds.
+const TRAIL_LENGTH: usize = 50;
+
+/// Follows a tab to `address`: back to the page before (the trail shortens), or on to
+/// a new one.
+fn step_trail(trail: &mut Vec<String>, address: &str) {
+    if trail.len() >= 2 && trail[trail.len() - 2] == address {
+        trail.pop();
+    } else if trail.last().map(String::as_str) != Some(address) {
+        if trail.len() == TRAIL_LENGTH {
+            trail.remove(0);
+        }
+        trail.push(address.to_owned());
+    }
+}
+
+/// Back or forward in a tab (`None`: the active one). Back goes through the engine's
+/// history, then, once that ends (the tab slept and woke since), through the tab's
+/// trail. `from_page` is a mouse button pressed in the page, which the engine answers
+/// itself when it can: only the trail is left to Still then.
+pub fn history_step(id: Option<u64>, forward: bool, from_page: bool) {
+    let Some(id) = id.or_else(active_id) else {
+        return;
+    };
+    let found = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        let before = tab
+            .trail
+            .len()
+            .checked_sub(2)
+            .map(|index| tab.trail[index].clone());
+        Some((tab.live_view()?, before))
+    })
+    .flatten();
+    let Some((view, before)) = found else {
+        return;
+    };
+    unsafe {
+        let mut can = windows::core::BOOL::default();
+        if forward {
+            if !from_page && view.core.CanGoForward(&mut can).is_ok() && can.as_bool() {
+                let _ = view.core.GoForward();
+            }
+            return;
+        }
+        if view.core.CanGoBack(&mut can).is_ok() && can.as_bool() {
+            if !from_page {
+                let _ = view.core.GoBack();
+            }
+        } else if let Some(before) = before {
+            let _ = view
+                .core
+                .Navigate(&windows::core::HSTRING::from(before.as_str()));
+        }
+    }
 }
 
 /// The engine's browser process crashed; every view is gone. The active page opens
@@ -2354,6 +2545,7 @@ fn close_everything() {
     })
     .unwrap_or_default();
     pip::close();
+    glance::close();
     for view in &views {
         close_view(view);
     }
@@ -2373,19 +2565,25 @@ const PAGE_STYLE: &str = r#"(() => {
 
 /// Links that ask for a new window (middle-click, Ctrl+click, target=_blank) become
 /// a sleeping tab: only the URL is stored, so nothing loads until it is opened.
-pub fn queue_sleeping_tab(url: Url, from: Option<u64>) {
+pub fn queue_sleeping_tab(url: Url, from: Option<u64>, load: bool) {
     if !matches!(url.scheme(), "http" | "https") {
         return;
     }
-    state::with(|browser| {
+    let id = state::with(|browser| {
         let id = browser.next_id;
         browser.next_id += 1;
         let url = url.to_string();
         let title = display_title_from_url(&url);
         let mut tab = Tab::new(id, url, title, false);
         tab.jar = jar_of(browser, from);
+        tab.unseen = load;
         browser.tabs.push(tab);
+        id
     });
+    // A link opened in a new tab loads now, so it is ready when it is looked at.
+    if let (true, Some(id)) = (load, id) {
+        request_view(id, None);
+    }
     toolbar::refresh();
 }
 
@@ -2551,6 +2749,23 @@ fn display_title_from_url(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_trail_follows_back_and_new_pages() {
+        let mut trail = Vec::new();
+        for address in ["a", "b", "b", "c"] {
+            step_trail(&mut trail, address);
+        }
+        assert_eq!(trail, ["a", "b", "c"]);
+        // Back to b, then a new page from there.
+        step_trail(&mut trail, "b");
+        step_trail(&mut trail, "d");
+        assert_eq!(trail, ["a", "b", "d"]);
+        for index in 0..TRAIL_LENGTH + 5 {
+            step_trail(&mut trail, &index.to_string());
+        }
+        assert_eq!(trail.len(), TRAIL_LENGTH);
+    }
 
     #[test]
     fn search_queries_are_found_in_search_addresses() {

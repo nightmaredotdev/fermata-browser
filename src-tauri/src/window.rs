@@ -56,6 +56,7 @@ pub fn hide_from_capture(hide: bool) {
         let _ = SetWindowDisplayAffinity(hwnd(), affinity);
     }
     crate::pip::match_capture();
+    crate::glance::match_capture();
     crate::panel::match_capture();
     crate::notes::match_capture();
 }
@@ -330,6 +331,15 @@ unsafe extern "system" fn window_proc(
                 params.rgrc[0].top += resize_band(GetDpiForWindow(hwnd));
             }
             return LRESULT(0);
+        }
+        // The mouse's back (1) and forward (2) buttons over Still's own parts (the toolbar
+        // passes them up); in a page the engine answers them.
+        WM_APPCOMMAND => {
+            let command = ((lparam.0 as usize >> 16) & 0x0fff) as u32;
+            if command == 1 || command == 2 {
+                crate::browser::history_step(None, command == 2, false);
+                return LRESULT(1);
+            }
         }
         WM_NCHITTEST => {
             let hit = DefWindowProcW(hwnd, message, wparam, lparam);

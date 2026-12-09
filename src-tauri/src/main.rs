@@ -9,6 +9,7 @@ mod customization;
 mod default_browser;
 mod engine;
 mod find;
+mod glance;
 mod keep;
 mod keepass;
 mod lists;

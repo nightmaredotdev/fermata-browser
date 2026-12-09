@@ -21,6 +21,7 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Search the bookmarks | `Ctrl+B`; arrows and `Enter` open one, `Shift+Delete` removes it |
 | Search this session's downloads | `Ctrl+J`; `Enter` opens the file, `Shift+Enter` shows it in its folder |
 | Copy the page's address | `Ctrl+Shift+C` |
+| Back / forward | `Alt+←` / `Alt+→`, or the keyboard's back / forward keys |
 | Open the typed address or search in picture-in-picture | `Ctrl+Enter` in the address box |
 | Mute / unmute the tab | `Ctrl+Alt+M` |
 | Show / hide the notes | `Ctrl+Alt+N`; `Escape` hides them |
@@ -150,8 +151,10 @@ while the main window shows other tabs: a chat, music or a stream you keep in vi
 - `Ctrl+Alt+P` moves the active tab there: it leaves the tab strip, and the main
   window shows the tab beside it. Pressed inside the picture-in-picture page, it brings the page back. Moving
   another tab there sends the first one back as a background tab.
-- **Dragging a tab out of the window** and dropping it anywhere outside does the same
-  as `Ctrl+Alt+P`.
+- **Dragging a tab out of the window** does the same as `Ctrl+Alt+P`: the window
+  appears as soon as the pointer leaves the main window and follows it until the
+  button is let go. Bringing it back over the main window before letting go returns
+  the tab.
 - The window has no buttons. Its top strip shows the tab like the active tab in the
   toolbar (dot, hollow while loading, and title) and moves the window; its edges
   resize it.
@@ -190,7 +193,15 @@ reads the page's state once a second; it reads nothing otherwise.
   last tab, before the settings icon, always stays empty for this, however many tabs
   are open.
 - **Middle-click or Ctrl+click a link** (or follow one that opens a new window) to
-  queue it as a sleeping tab at the end of the strip. Nothing loads until you open it.
+  open it in a tab at the end of the strip. It loads at once in the background and
+  stays awake, outside **Tabs kept in RAM**, until you have looked at it.
+- **Shift+click a link** to preview it in a panel over the page, which dims behind
+  it; no tab is added. `Escape`, a click on the dimmed page or a middle-click on the
+  panel's strip closes it; **double-click the strip** to keep the page as a tab next
+  to the one it came from. Switching tabs closes it too. One preview at a time.
+- **Back and forward** also work with the mouse's side buttons. A tab that slept
+  remembers the pages it went through (up to 50), so going back still works after
+  it wakes.
 - **Sign-in and payment popups** (a window a site opens with a set size after you
   click) open as an active tab next to the page that opened it, still connected to
   it, and close themselves when done. Both stay awake while the popup is open.
@@ -205,6 +216,8 @@ reads the page's state once a second; it reads nothing otherwise.
   strip, outside its group, to take it out; double-click it to pop it out and show
   it alone. **Drag the line** between split pages to resize
   them; dragging it close to an edge ends the split.
+- **Drag a tab along the strip** to reorder it; it takes the place of the tab under
+  the pointer. Tabs of a split stay together.
 - Tabs shrink as more open, down to their dot and the first few letters of the
   title (a shrunk tab drops its sound bars); past that the strip scrolls.
 - **Scroll wheel** over the tab strip slides it sideways, only when there are more
@@ -213,15 +226,15 @@ reads the page's state once a second; it reads nothing otherwise.
 - **Settings icon** opens the menu. At the top: bookmark this page, the bookmarks,
   history and downloads lists, **Keep this site signed in** and, after strict HTTPS
   refused the page, **Allow this site without HTTPS** (see [PRIVACY.md](PRIVACY.md)).
-  Then the settings: tabs kept in RAM, blocking (uBlock Origin Lite), resisting
-  fingerprinting, software rendering, encrypted DNS, forgetting sites that are not open in a tab, JavaScript,
-  the right-click menu on pages, strict HTTPS, no referrer to other sites, falling
-  back when a service is down (search engine, DNS), hiding from screenshots and
-  screen sharing, permissions refused without asking, the search engine (DuckDuckGo,
-  Brave Search, Startpage, Mullvad Leta, Mojeek, and a self-hosted engine first),
-  and the site exceptions (sites kept
-  signed in or allowed without HTTPS, and remembered permission answers; choosing
-  one undoes it). At the bottom: **Import bookmarks…** and **Set as
+  Then the settings, in groups: the **Search engine** (DuckDuckGo, Brave Search,
+  Startpage, Mullvad Leta, Mojeek, and a self-hosted engine first); **Privacy**
+  (blocking with uBlock Origin Lite, resisting fingerprinting, forgetting sites that
+  are not open in a tab, no referrer to other sites, hiding from screenshots and
+  screen sharing, permissions refused without asking, and the site exceptions: sites
+  kept signed in or allowed without HTTPS, and remembered permission answers;
+  choosing one undoes it); **Connection** (encrypted DNS, strict HTTPS, falling back
+  when a service is down); **Pages** (JavaScript, the right-click menu on pages);
+  **Performance** (tabs kept in RAM, software rendering). At the bottom: **Import bookmarks…** and **Set as
   default browser…**. A choice applies and saves at once. A setting changed from its
   default shows a `•` after its name (submenus too, when anything inside differs).
   Menus follow Still's dark look.
@@ -234,6 +247,9 @@ reads the page's state once a second; it reads nothing otherwise.
 | New tab | `Ctrl+T` | Double-click empty top-bar space |
 | Close tab | `Ctrl+W` | Middle-click the tab |
 | Switch tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Click the tab, or a row of the `Ctrl+Tab` list |
+| Reorder tabs | — | Drag a tab along the strip |
+| Preview a link / close / keep | — / `Escape` / — | Shift+click it / click the dimmed page / double-click the strip |
+| Back / forward | `Alt+←` / `Alt+→` | Mouse side buttons |
 | Mute / unmute | `Ctrl+Alt+M` | Right-click a tab's sound bars |
 | Pause / play a tab's sound | — | Click the dot of a tab with sound |
 | Tab volume down / up 10% | — | Click its small / big sound bar |
@@ -257,7 +273,11 @@ reads the page's state once a second; it reads nothing otherwise.
 - **Gray dot:** a live background tab (only with `maxLiveTabs` above 1).
 - **Faded dot:** a sleeping tab. Its page is closed and uses no memory; clicking it
   reloads the page from its last address.
-- **Hollow dot:** the tab is loading. It does not animate, so loading costs no redraws.
+- **Hollow dot:** the tab is loading. The dot itself does not animate.
+- **Loading line:** while the active page loads, a thin white line along the bottom
+  of the top bar moves towards about 80% (pages do not say how far along they are),
+  fills when the page is ready and goes. It redraws 20 times a second, only while
+  loading.
 
 Titles hide once tabs get narrow; this is intentional.
 
