@@ -199,6 +199,9 @@ thread_local! {
     static UPGRADING: RefCell<Vec<Upgrading>> = const { RefCell::new(Vec::new()) };
     /// Hosts without HTTPS, allowed over plain HTTP until Still closes.
     static PLAIN_HOSTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Navigations cancelled to load a better address (HTTPS, or without tracking
+    /// parameters) once they have finished: tab, navigation id, address.
+    static REPLACING: RefCell<Vec<(u64, u64, Url)>> = const { RefCell::new(Vec::new()) };
     /// Plain-HTTP pages strict HTTPS refused, by host: the menu offers to allow them.
     static REFUSED: RefCell<Vec<(String, Url)>> = const { RefCell::new(Vec::new()) };
 }
@@ -1534,7 +1537,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         // Tabs only show web pages; anything else is refused.
         let mut token = 0;
         core.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else {
                     return Ok(());
                 };
@@ -1559,12 +1562,20 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                         let clean = browser::without_tracking(&url);
                         let target = clean.as_ref().unwrap_or(&url);
                         let better = upgrade(tab, target, redirected.as_bool()).or(clean);
-                        match (better, sender) {
-                            (Some(better), Some(sender)) => {
+                        match better {
+                            // Started once the cancelled navigation has finished: started
+                            // sooner, the engine can take it for the one being cancelled
+                            // when it upgrades the same address itself (sites on the HSTS
+                            // preload list, such as youtube.com), and a blank page stays.
+                            Some(better) => {
                                 args.SetCancel(true)?;
-                                sender.Navigate(&HSTRING::from(better.as_str()))?;
+                                REPLACING.with(|list| {
+                                    let mut list = list.borrow_mut();
+                                    list.retain(|(other, _, _)| *other != tab);
+                                    list.push((tab, navigation, better));
+                                });
                             }
-                            _ => browser::page_started(tab),
+                            None => browser::page_started(tab),
                         }
                     }
                     _ => args.SetCancel(true)?,
@@ -1577,6 +1588,19 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         core.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
                 if let (Some(sender), Some(args)) = (sender, args) {
+                    let mut navigation = 0;
+                    args.NavigationId(&mut navigation)?;
+                    let replacement = REPLACING.with(|list| {
+                        let mut list = list.borrow_mut();
+                        let index = list
+                            .iter()
+                            .position(|(other, id, _)| *other == tab && *id == navigation)?;
+                        Some(list.remove(index).2)
+                    });
+                    if let Some(better) = replacement {
+                        sender.Navigate(&HSTRING::from(better.as_str()))?;
+                        return Ok(());
+                    }
                     upgrade_finished(tab, &sender, &args);
                     let mut success = BOOL::default();
                     args.IsSuccess(&mut success)?;
