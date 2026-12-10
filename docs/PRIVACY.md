@@ -93,11 +93,15 @@ abandoned profiles are removed before a later session starts.
   page loads or a tab closes, every other site's cookies are deleted, and the
   storage (local storage, IndexedDB, caches, service workers) of the sites this
   session used is cleared, including what frames from other sites (trackers
-  embedded in a page) kept under that page's site. That covers sites whose last tab
-  closed and sites a page only passed through, such as a tracker that redirects to
-  the real page to set its own cookie on the way ("bounce tracking"). A setting; on
-  by default. Sign-ins that rely on another site's cookies (signing in through a
-  different company's account) may not last with it on.
+  embedded in a page) kept under that page's site. A site counts as open while a
+  tab shows it, and also while a tab went through it on the way to its page since
+  an address was last chosen in Still (typed, or opened from bookmarks or history).
+  Sign-ins that run through other sites (Jira through `id.atlassian.com` and a
+  company sign-in page, or "Sign in with Google") so keep working, and those sites
+  are forgotten once the tab closes or goes to a new address. That also covers
+  sites a page only passed through, such as a tracker that redirects to the real
+  page to set its own cookie on the way ("bounce tracking"), at the latest when the
+  tab closes. A setting; on by default.
 - Downloaded files keep Windows' "from the internet" marker but not the address of
   the page and file they came from, which Windows otherwise stores with each file.
 - Release builds ignore `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, which could

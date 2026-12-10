@@ -57,6 +57,10 @@ pub struct Tab {
     pub unseen: bool,
     /// Hidden and suspended by the engine (scripts and timers stopped) until shown.
     pub frozen: bool,
+    /// Sites the tab's page went through since an address was last chosen in Still
+    /// (redirects, sign-in pages on another site): they count as open, so forgetting
+    /// closed sites does not end a sign-in halfway (see `privacy::open_sites`).
+    pub passed: Vec<String>,
     /// The pages this tab went through, oldest first, ending with the current one.
     /// The engine's own history ends when a sleeping tab wakes; this lets Back go on.
     pub trail: Vec<String>,
@@ -83,6 +87,7 @@ impl Tab {
             jar: None,
             unseen: false,
             frozen: false,
+            passed: Vec::new(),
             trail: Vec::new(),
         }
     }
