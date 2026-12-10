@@ -1,7 +1,7 @@
 //! The temporary profile, and everything Still sets up on each tab's view: settings,
 //! the ad and cookie hooks, permission refusals and the events that feed the toolbar.
 
-use crate::{browser, state, state::View};
+use crate::{browser, state, state::View, window};
 use std::{
     cell::RefCell,
     fs::{self, File, OpenOptions},
@@ -13,13 +13,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    ContentLoadingEventHandler, ContextMenuRequestedEventHandler, DOMContentLoadedEventHandler,
-    DevToolsProtocolEventReceivedEventHandler, DocumentTitleChangedEventHandler,
-    DownloadStartingEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
-    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
-    WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
+    ContentLoadingEventHandler, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
+    DOMContentLoadedEventHandler, DevToolsProtocolEventReceivedEventHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FocusChangedEventHandler,
+    GetCookiesCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler,
+    StateChangedEventHandler, WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
 };
 use windows::core::{w, Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -30,6 +30,9 @@ const CONSENT_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/consent.js"
 const YOUTUBE_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/youtube.js"));
 const MEDIA_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/media.js"));
 const REFERRER_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/referrer.js"));
+const COPY_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/copy.js"));
+/// The isolated world `copy.js` runs in, out of the page's sight.
+const COPY_WORLD: &str = "still-copy";
 
 pub fn create_session_directory() -> Result<(PathBuf, File), String> {
     let root = std::env::temp_dir().join("still-browser-sessions");
@@ -107,6 +110,13 @@ fn held_modifiers() -> u8 {
         | (held(VK_SHIFT) as u8 * MOD_SHIFT)
         | (held(VK_MENU) as u8 * MOD_ALT)
         | ((held(VK_LWIN) || held(VK_RWIN)) as u8 * MOD_META)
+}
+
+/// Ctrl+C or Ctrl+Insert, which copy (see `copy.js`).
+fn is_copy_key(key: u32) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_INSERT;
+    (key == u32::from(b'C') || key == u32::from(VK_INSERT.0))
+        && held_modifiers() == crate::customization::MOD_CTRL
 }
 
 /// Ctrl+0 on either row of keys: WebView2 zooms with Ctrl+plus/minus but has no reset.
@@ -941,6 +951,251 @@ fn listen_for_back_button(core: &ICoreWebView2, tab: u64) {
     );
 }
 
+/// Puts `copy.js` in every page's isolated world (see there). The page domain is on
+/// for it, which pages cannot notice; the runtime domain, which they can, stays off.
+fn catch_copies(core: &ICoreWebView2) {
+    devtools(core, "Page.enable", serde_json::json!({}), |_, _| {});
+    let script = serde_json::json!({ "source": COPY_SCRIPT, "worldName": COPY_WORLD });
+    devtools(
+        core,
+        "Page.addScriptToEvaluateOnNewDocument",
+        script,
+        |_, _| {},
+    );
+}
+
+/// Takes the copy `copy.js` kept, and the world's clearing of it.
+const TAKE_COPY: &str =
+    "(()=>{const c=typeof stillCopy=='string'?stillCopy:null;stillCopy=null;return c})()";
+/// Copies the selection as the menu's "Copy" would, for `copy.js` to keep, then takes it.
+const COPY_NOW: &str = "(()=>{stillArmed=Date.now();document.execCommand('copy');\
+     const c=stillCopy;stillCopy=null;return c})()";
+/// After a copy key, when to look for the copy (`copy.js` keeps it for a second).
+const COLLECT_AFTER_MS: [u32; 4] = [30, 120, 350, 800];
+
+thread_local! {
+    /// The view a copy key was pressed in, and how many times its copy was looked for.
+    static COLLECTING: RefCell<Option<(ICoreWebView2, usize)>> = const { RefCell::new(None) };
+}
+
+/// A copy key was pressed in a page: its copy is collected in a moment.
+fn copy_key_pressed(core: &ICoreWebView2) {
+    COLLECTING.set(Some((core.clone(), 0)));
+    window::set_timer(window::COPY_TIMER, COLLECT_AFTER_MS[0]);
+}
+
+/// Looks for the copy after a copy key, again a little later until it is found.
+pub fn collect_copy() {
+    window::kill_timer(window::COPY_TIMER);
+    let Some((core, attempt)) = COLLECTING.take() else {
+        return;
+    };
+    take_copy(&core, None, TAKE_COPY);
+    if let Some(wait) = COLLECT_AFTER_MS.get(attempt + 1) {
+        COLLECTING.set(Some((core, attempt + 1)));
+        window::set_timer(window::COPY_TIMER, *wait);
+    }
+}
+
+/// Runs `expression` in the `copy.js` world of the page's frames (those at `frame`'s
+/// address, if given), and writes the copy it returns to the clipboard.
+fn take_copy(core: &ICoreWebView2, frame: Option<String>, expression: &'static str) {
+    devtools(
+        core,
+        "Page.getFrameTree",
+        serde_json::json!({}),
+        move |core, reply| {
+            let mut frames = Vec::new();
+            let mut trees: Vec<&serde_json::Value> =
+                reply.iter().map(|reply| &reply["frameTree"]).collect();
+            while let Some(tree) = trees.pop() {
+                let at = tree["frame"]["url"].as_str();
+                if let (Some(id), true) = (
+                    tree["frame"]["id"].as_str(),
+                    frame.is_none() || at == frame.as_deref(),
+                ) {
+                    frames.push(id.to_owned());
+                }
+                trees.extend(tree["childFrames"].as_array().into_iter().flatten());
+            }
+            for frame in frames {
+                let world = serde_json::json!({ "frameId": frame, "worldName": COPY_WORLD });
+                devtools(
+                    core,
+                    "Page.createIsolatedWorld",
+                    world,
+                    move |core, reply| {
+                        let Some(context) = reply
+                            .as_ref()
+                            .and_then(|reply| reply["executionContextId"].as_i64())
+                        else {
+                            return;
+                        };
+                        let take = serde_json::json!({
+                            "contextId": context,
+                            "expression": expression,
+                            "returnByValue": true,
+                        });
+                        devtools(core, "Runtime.evaluate", take, |_, reply| {
+                            let copied = reply
+                                .as_ref()
+                                .and_then(|reply| reply["result"]["value"].as_str())
+                                .and_then(|value| {
+                                    serde_json::from_str::<serde_json::Value>(value).ok()
+                                });
+                            if let Some(copied) = copied {
+                                COLLECTING.set(None);
+                                window::kill_timer(window::COPY_TIMER);
+                                crate::clipboard::write_copy(
+                                    copied["text"].as_str().unwrap_or_default(),
+                                    copied["html"].as_str().unwrap_or_default(),
+                                );
+                            }
+                        });
+                    },
+                );
+            }
+        },
+    );
+}
+
+/// The menu's "Copy", "Copy link address", "Copy image address" and "Copy image"
+/// become Still's own items, which write to the clipboard marked to stay out of Windows'
+/// clipboard history and cloud sync (see `clipboard`). "Copy image" only when the image
+/// can be read from what the page loaded and decoded; otherwise the engine's item
+/// stays, and Still takes its copy over.
+fn own_copy_items(core: &ICoreWebView2, args: &ICoreWebView2ContextMenuRequestedEventArgs) {
+    let Ok(items) = (unsafe { args.MenuItems() }) else {
+        return;
+    };
+    let target = unsafe { args.ContextMenuTarget() }.ok();
+    let uri = |read: &dyn Fn(
+        &ICoreWebView2ContextMenuTarget,
+        *mut PWSTR,
+    ) -> windows::core::Result<()>| {
+        target
+            .as_ref()
+            .and_then(|target| read_text(|raw| read(target, raw)))
+            .unwrap_or_default()
+    };
+    let link = uri(&|target, raw| unsafe { target.LinkUri(raw) });
+    let source = uri(&|target, raw| unsafe { target.SourceUri(raw) });
+    let frame = uri(&|target, raw| unsafe { target.FrameUri(raw) });
+    let mut count = 0;
+    let _ = unsafe { items.Count(&mut count) };
+    let mut image = None;
+    for index in 0..count {
+        let Ok(item) = (unsafe { items.GetValueAtIndex(index) }) else {
+            continue;
+        };
+        let name = read_text(|raw| unsafe { item.Name(raw) }).unwrap_or_default();
+        if name == "copy" {
+            let (core, frame) = (core.clone(), frame.clone());
+            replace_item(&items, index, &item, move || {
+                take_copy(&core, Some(frame.clone()), COPY_NOW);
+            });
+            continue;
+        }
+        let address = match name.as_str() {
+            "copyLinkLocation" => &link,
+            "copyImageLocation" | "copyVideoLocation" | "copyAudioLocation" => &source,
+            "copyImage" => {
+                image = Some(index);
+                continue;
+            }
+            _ => continue,
+        };
+        if address.is_empty() {
+            continue;
+        }
+        let text = address.clone();
+        replace_item(&items, index, &item, move || crate::clipboard::copy(&text));
+    }
+    let (Some(index), false) = (image, source.is_empty()) else {
+        return;
+    };
+    // The image is read before the menu shows, so the item can stay the engine's when
+    // it cannot be.
+    let Ok(deferral) = (unsafe { args.GetDeferral() }) else {
+        return;
+    };
+    devtools(
+        core,
+        "Page.getFrameTree",
+        serde_json::json!({}),
+        move |core, reply| {
+            let mut trees: Vec<&serde_json::Value> =
+                reply.iter().map(|reply| &reply["frameTree"]).collect();
+            let main = trees.first().and_then(|tree| tree["frame"]["id"].as_str());
+            let mut found = main.map(str::to_owned);
+            while let Some(tree) = trees.pop() {
+                if tree["frame"]["url"].as_str() == Some(frame.as_str()) {
+                    found = tree["frame"]["id"].as_str().map(str::to_owned);
+                    break;
+                }
+                trees.extend(tree["childFrames"].as_array().into_iter().flatten());
+            }
+            let Some(frame) = found else {
+                let _ = unsafe { deferral.Complete() };
+                return;
+            };
+            let read = serde_json::json!({ "frameId": frame, "url": source });
+            devtools(core, "Page.getResourceContent", read, move |_, reply| {
+                let image = reply.and_then(|reply| {
+                    let content = reply["content"].as_str()?;
+                    if reply["base64Encoded"].as_bool()? {
+                        crate::clipboard::from_base64(content)
+                    } else {
+                        Some(content.as_bytes().to_vec())
+                    }
+                });
+                let formats = image.as_deref().and_then(crate::clipboard::image_formats);
+                if let (Some(formats), Ok(item)) =
+                    (formats, unsafe { items.GetValueAtIndex(index) })
+                {
+                    replace_item(&items, index, &item, move || {
+                        crate::clipboard::write_formats(&formats)
+                    });
+                }
+                let _ = unsafe { deferral.Complete() };
+            });
+        },
+    );
+}
+
+/// Puts a command of Still's in the menu in place of `item`, with the same label.
+fn replace_item(
+    items: &ICoreWebView2ContextMenuItemCollection,
+    index: u32,
+    item: &ICoreWebView2ContextMenuItem,
+    chosen: impl Fn() + 'static,
+) {
+    let Some(environment) = crate::engine::running()
+        .and_then(|environment| environment.cast::<ICoreWebView2Environment9>().ok())
+    else {
+        return;
+    };
+    let label = read_text(|raw| unsafe { item.Label(raw) }).unwrap_or_default();
+    unsafe {
+        let Ok(own) = environment.CreateContextMenuItem(
+            &HSTRING::from(label),
+            None,
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+        ) else {
+            return;
+        };
+        let mut token = 0;
+        let selected = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+            chosen();
+            Ok(())
+        }));
+        if own.add_CustomItemSelected(&selected, &mut token).is_ok() {
+            let _ = items.RemoveValueAtIndex(index);
+            let _ = items.InsertValueAtIndex(index, &own);
+        }
+    }
+}
+
 /// Replaces each submenu holding a single item with that item.
 fn lift_lone_items(items: &ICoreWebView2ContextMenuItemCollection) -> windows::core::Result<()> {
     let mut count = 0;
@@ -1622,6 +1877,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         as_edge(core);
         fingerprint(core);
         set_color_scheme(core);
+        catch_copies(core);
 
         let settings = core.Settings()?;
         let settings4: ICoreWebView2Settings4 = settings.cast()?;
@@ -1841,11 +2097,16 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 } else if let Some(action) = forwarded_shortcut(key) {
                     args.SetHandled(true)?;
                     browser::shortcut(action, Some(tab));
-                } else if let (true, Some(sender)) = (is_zoom_reset(key), sender) {
+                } else if let (true, Some(sender)) = (is_zoom_reset(key), &sender) {
                     args.SetHandled(true)?;
                     sender.SetZoomFactor(1.0)?;
                     // A zoom set from code does not always raise ZoomFactorChanged.
                     browser::zoom_changed(tab, 1.0);
+                } else if let (true, Some(sender)) = (is_copy_key(key), &sender) {
+                    // The page copies as usual; `copy.js` keeps the copy for Still.
+                    if let Ok(core) = sender.CoreWebView2() {
+                        copy_key_pressed(&core);
+                    }
                 }
                 Ok(())
             })),
@@ -1893,9 +2154,10 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         // here) is replaced by that item.
         if let Ok(core11) = core.cast::<ICoreWebView2_11>() {
             core11.add_ContextMenuRequested(
-                &ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
-                    if let Some(args) = args {
+                &ContextMenuRequestedEventHandler::create(Box::new(|sender, args| {
+                    if let (Some(core), Some(args)) = (sender, args) {
                         lift_lone_items(&args.MenuItems()?)?;
+                        own_copy_items(&core, &args);
                     }
                     Ok(())
                 })),

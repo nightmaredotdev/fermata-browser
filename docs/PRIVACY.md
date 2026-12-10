@@ -207,15 +207,22 @@ abandoned profiles are removed before a later session starts.
   passwords, and when Still closes, unless something else was copied since. That
   covers addresses copied from the address bar and text copied in pages (`Ctrl+C`,
   right-click Copy and sites' own "Copy" buttons).
-- Address-bar copies are also kept out of Windows' clipboard history (`Win+V`), cloud
-  clipboard sync and clipboard managers. Page copies cannot be marked that way (the
-  engine puts them on the clipboard itself, and Windows records them before Still
-  could), so with clipboard history on, Still deletes their entries from it the
-  moment Windows records them (within about 15 ms when measured). They are matched
-  by their text, so other apps' entries stay; an image is matched as the newest entry
-  without text. Cloud sync, if set to sync automatically, may already have sent them;
-  clipboard manager apps see them. Page copies also carry the page's address
-  (Chromium's "source URL"), which the 10-second clearing removes with them.
+- Copies are kept out of Windows' clipboard history (`Win+V`), cloud clipboard sync
+  and clipboard manager apps: Still writes them marked with Windows' exclusion
+  formats, so Windows never records them. That covers the address bar, `Ctrl+C` (and
+  `Ctrl+Insert`) in pages, including text fields and copies a page rewrites, and the
+  menu's Copy, Copy link, Copy image link and Copy image. A script in a separate
+  "isolated world", which pages cannot see or reach, cancels the engine's copy and
+  keeps it for Still; Still reads images from what the page already loaded (no new
+  download) and decodes them with Windows' own image decoders. Copies the engine
+  still writes (a site's own copy button, a cut, an image Windows cannot decode such
+  as SVG) are recorded by Windows at once, so Still takes them over: it deletes the
+  entry and puts the copy back marked, within milliseconds; in those milliseconds
+  cloud sync, if set to sync automatically, could send it. Sites' copy buttons are
+  left to the engine on purpose: catching them would mean changing functions pages
+  can inspect, which would make Still easier to fingerprint. Copies keep only what was
+  copied: Chromium's page address is left out (an image's own address stays with
+  "Copy image", as in other browsers).
 - "Hide from screenshots and screen sharing" (a setting, off by default) leaves
   Still's window, page included, out of screenshots, recordings and screen sharing,
   so sharing the whole screen does not show it. Still's own screenshots then miss it

@@ -48,6 +48,14 @@ thread_local! {
     };
 }
 
+/// The running environment, if the engine is up.
+pub fn running() -> Option<ICoreWebView2Environment> {
+    ENGINE.with(|engine| match &engine.borrow().phase {
+        Phase::Ready(environment) => Some(environment.clone()),
+        _ => None,
+    })
+}
+
 /// The engine's processes (browser, GPU, network, renderers...), while it runs.
 pub fn process_ids() -> Vec<u32> {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment8;
