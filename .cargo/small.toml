@@ -1,6 +1,6 @@
 # The release build of the exe, about a quarter smaller than a plain one:
-#   cargo build --release --config ../.cargo/small.toml   (from src-tauri)
-# The exe is then in src-tauri/target/x86_64-pc-windows-msvc/release. Nightly-only
+#   cargo build --release --config ../.cargo/small.toml   (from app)
+# The exe is then in app/target/x86_64-pc-windows-msvc/release. Nightly-only
 # (see rust-toolchain.toml); its flags add to those in config.toml.
 
 [build]

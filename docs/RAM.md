@@ -85,7 +85,7 @@ runs each unless noted.
   is attached only while blocking is on and never sees top-level pages.
 - Page scripts are compacted at build time (no comments or spaces, short local
   names): about 15 KB in total instead of 30 KB, so each page reads and keeps half as
-  much. The readable sources stay in `src-tauri/src/`.
+  much. The readable sources stay in `app/src/`.
 - The cookie-banner script watches new elements only for the first ten seconds of a
   page load (about 4 ms of work in total on x.com), so banners are refused before they
   are drawn. It then checks four more times (at load and after 1, 3 and 8 seconds) and
@@ -100,8 +100,8 @@ runs each unless noted.
 ## Reproducing the measurement
 
 1. Build a measurement build:
-   `cargo build --release --features measure --manifest-path src-tauri/Cargo.toml`.
-2. Launch `src-tauri/target/release/still-browser.exe` and open the page to measure
+   `cargo build --release --features measure --manifest-path app/Cargo.toml`.
+2. Launch `app/target/release/still-browser.exe` and open the page to measure
    (or leave the empty tab).
 3. Wait at least eight seconds.
 4. Run `powershell -ExecutionPolicy Bypass -File scripts\measure.ps1`. It sums Still
