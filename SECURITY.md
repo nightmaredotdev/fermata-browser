@@ -1,6 +1,6 @@
 # Security policy
 
-Still is pre-release software. Security fixes are made against the newest commit
+Fermata is pre-release software. Security fixes are made against the newest commit
 on `main` and included in later releases.
 
 Please use GitHub's **Security → Report a vulnerability** private reporting flow.

@@ -47,7 +47,7 @@ fn main() {
             MessageBoxW(
                 None,
                 &HSTRING::from(error),
-                &HSTRING::from("Still"),
+                &HSTRING::from("Fermata"),
                 MB_OK | MB_ICONERROR,
             );
         }
@@ -55,7 +55,7 @@ fn main() {
 }
 
 /// Windows draws popup menus (the settings menu, right-click in text boxes) dark, to
-/// match Still. uxtheme's SetPreferredAppMode (ordinal 135, 2 = always dark) and
+/// match Fermata. uxtheme's SetPreferredAppMode (ordinal 135, 2 = always dark) and
 /// FlushMenuThemes (136) are undocumented but stable since Windows 10 1903, and used
 /// by Explorer itself; if they are missing, menus simply stay light.
 unsafe fn dark_menus() {
@@ -77,16 +77,28 @@ unsafe fn dark_menus() {
     flush();
 }
 
-/// Hands a link to a Still already running (another app opened it, with Still as the
+/// Fermata's settings folder. Fermata was called Still: its folder is moved here on the
+/// first start (bookmarks, kept sign-ins, the KeePassXC pairing, uBlock). If it cannot
+/// be moved (a Still still running holds it), it is used where it is until it can.
+fn settings_folder(app_data: &std::path::Path) -> std::path::PathBuf {
+    let folder = app_data.join("Fermata");
+    let old = app_data.join("org.stillbrowser.app");
+    if !folder.exists() && old.is_dir() && std::fs::rename(&old, &folder).is_err() {
+        return old;
+    }
+    folder
+}
+
+/// Hands a link to a Fermata already running (another app opened it, with Fermata as the
 /// default browser), so it opens as a tab there. False if none answered.
 fn forward_link(link: &str) -> bool {
     unsafe {
-        let Ok(running) = FindWindowW(w!("StillWindow"), PCWSTR::null()) else {
+        let Ok(running) = FindWindowW(w!("FermataWindow"), PCWSTR::null()) else {
             return false;
         };
         let mut process = 0;
         GetWindowThreadProcessId(running, Some(&mut process));
-        // This start was the user's action, so it may let Still come to the front.
+        // This start was the user's action, so it may let Fermata come to the front.
         let _ = AllowSetForegroundWindow(process);
         let text: Vec<u16> = link.encode_utf16().collect();
         let data = COPYDATASTRUCT {
@@ -131,10 +143,11 @@ fn run() -> Result<(), String> {
             .map_err(|error| format!("Could not initialize COM: {error}"))?;
     }
 
-    let config_dir = std::env::var_os("APPDATA")
+    let app_data = std::env::var_os("APPDATA")
         .map(std::path::PathBuf::from)
-        .ok_or("Could not find the AppData folder.")?
-        .join("org.stillbrowser.app");
+        .ok_or("Could not find the AppData folder.")?;
+    let config_dir = settings_folder(&app_data);
+    default_browser::rename_entries();
     let config = customization::load_or_create(&config_dir)?;
     let (session_dir, session_lock) = privacy::create_session_directory()?;
     state::init(state::Browser::new(
@@ -161,7 +174,7 @@ fn run() -> Result<(), String> {
         None => browser::Action::NewTab,
     });
     window::run_loop();
-    // An address Still copied does not outlive it on the clipboard.
+    // An address Fermata copied does not outlive it on the clipboard.
     clipboard::clear();
 
     // The engine has exited (or did not answer in time); its profile can go now.

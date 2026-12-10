@@ -1,14 +1,14 @@
 # Privacy model
 
-Still's rule is simple: browsing state belongs to the current process and should be
+Fermata's rule is simple: browsing state belongs to the current process and should be
 gone when that process closes.
 
 ## Persisted
 
 - the small internal `preferences.json` file;
-- `keepassxc.bin`, only once Still has been paired with KeePassXC: the pairing name
+- `keepassxc.bin`, only once Fermata has been paired with KeePassXC: the pairing name
   and key, encrypted for the Windows user (DPAPI). Deleting it just means approving
-  Still in KeePassXC again;
+  Fermata in KeePassXC again;
 - `devtools.json`, only once the developer tools have been used: their settings
   (such as the Welcome tab being off, layout and theme), copied from the session on
   close. Values that could name a site (breakpoints, history, searches, addresses)
@@ -20,7 +20,7 @@ gone when that process closes.
   released by its author (about 47 MB unpacked). It holds no browsing data; the
   folder is deleted at the next start after the switch is turned off.
 
-Still is a portable exe: it installs nothing, and registers nothing with Windows
+Fermata is a portable exe: it installs nothing, and registers nothing with Windows
 unless it is made the default browser (see below).
 
 ## Not intentionally persisted
@@ -31,29 +31,29 @@ session state, saved passwords, permissions, account data, and telemetry.
 ## KeePassXC logins
 
 `Ctrl+Shift+L` asks a running KeePassXC for the logins saved for the active page's
-site and fills one in. Nothing happens until the shortcut is pressed, and Still keeps
+site and fills one in. Nothing happens until the shortcut is pressed, and Fermata keeps
 no password: each press asks again.
 
-- Still sends KeePassXC the page's real address, read from WebView2, never from the
+- Fermata sends KeePassXC the page's real address, read from WebView2, never from the
   page. KeePassXC returns only logins saved for that site, so a lookalike site gets
   nothing. The fill script also checks the page is still on that site.
 - Only the main page is filled, never frames from other sites.
 - Messages are encrypted (NaCl crypto_box, the protocol KeePassXC's own browser
   extension uses) over KeePassXC's local pipe; nothing leaves the PC.
-- KeePassXC asks before pairing with Still, and by default before giving a site's
+- KeePassXC asks before pairing with Fermata, and by default before giving a site's
   logins. A locked database shows KeePassXC's unlock dialog, and the login is filled
   once it is unlocked.
 - Once filled, a password is in the page like any typed password, readable by that
   page's scripts.
 
 Live tab URLs and titles exist in memory while the app is open. WebView2 may write
-temporary material to Still's dedicated profile while running. On a normal close
-Still closes every view, waits for WebView2 to exit and deletes that profile;
+temporary material to Fermata's dedicated profile while running. On a normal close
+Fermata closes every view, waits for WebView2 to exit and deletes that profile;
 abandoned profiles are removed before a later session starts.
 
 ## Enforced controls
 
-- A fresh, temporary session profile shared by all content views. Still's own
+- A fresh, temporary session profile shared by all content views. Fermata's own
   interface is native: there is no IPC endpoint, framework script or custom URL
   scheme for a page to reach.
 - WebView2 crash dumps stay on the PC instead of being uploaded to Microsoft.
@@ -72,16 +72,16 @@ abandoned profiles are removed before a later session starts.
   either; measured on Cloudflare and tls-ech.dev.
 - HTTPS first: a plain-HTTP address is loaded over HTTPS. If that fails, or the page
   has not started loading within 3 seconds, it loads over HTTP and a notice says the
-  site is not encrypted; that host then stays on HTTP until Still closes. Home-network
+  site is not encrypted; that host then stays on HTTP until Fermata closes. Home-network
   addresses (`localhost`, private IPs, `.local`) and addresses with their own port are
   left alone. An address typed without `https://` goes the same way. With strict
   HTTPS (a setting, on by default) a site without HTTPS is refused instead of
   loading unencrypted; the menu then offers **Allow {host} without HTTPS**, which
   adds the host to `plainHttpSites` in preferences.json (HTTPS is still tried
   first there).
-- Sites are told Still is Microsoft Edge, which it is underneath: WebView2's extra
+- Sites are told Fermata is Microsoft Edge, which it is underneath: WebView2's extra
   "Microsoft Edge WebView2" brand is left out of the client hints (`Sec-CH-UA`
-  headers and `navigator.userAgentData`, in pages, frames and workers), so Still is
+  headers and `navigator.userAgentData`, in pages, frames and workers), so Fermata is
   one of Edge's many users instead of a rare WebView2 app. Only the first page after
   a WebView2 update still carries it, while the brand list is read. Nothing else
   about the browser is disguised (see Limits).
@@ -95,7 +95,7 @@ abandoned profiles are removed before a later session starts.
   session used is cleared, including what frames from other sites (trackers
   embedded in a page) kept under that page's site. A site counts as open while a
   tab shows it, and also while a tab went through it on the way to its page since
-  an address was last chosen in Still (typed, or opened from bookmarks or history).
+  an address was last chosen in Fermata (typed, or opened from bookmarks or history).
   Sign-ins that run through other sites (Jira through `id.atlassian.com` and a
   company sign-in page, or "Sign in with Google") so keep working, and those sites
   are forgotten once the tab closes or goes to a new address. That also covers
@@ -110,9 +110,9 @@ abandoned profiles are removed before a later session starts.
   WebView2 Tracking Prevention, blocks third-party cookies, and blocks ads with
   uBlock Origin Lite: its filter lists (uBlock filters, EasyList, EasyPrivacy, Peter
   Lowe's list and the badware and malware-site lists) also strip YouTube's video
-  ads from the player's data. Still downloads one pinned version
+  ads from the player's data. Fermata downloads one pinned version
   from the official `uBlockOrigin/uBOL-home` GitHub release with Windows' own
-  `curl.exe`, refuses it unless its SHA-256 matches the one built into Still, and
+  `curl.exe`, refuses it unless its SHA-256 matches the one built into Fermata, and
   unpacks it. Its rules run inside the engine; its script wakes only to set them up.
   It costs about 30 MB of memory once idle. Isolated tabs are InPrivate, where the
   engine runs no extensions, so only tracking prevention and the cookie block work
@@ -128,29 +128,29 @@ abandoned profiles are removed before a later session starts.
 - Calls and live video (WebRTC) always use only the network route Windows uses, so
   with a VPN on they cannot reveal the real IP address through another one.
 - Pages may start sound or open pop-ups only after the user clicks or types in them.
-  Still's own scripts run without counting as a user action (WebView2's usual way of
-  running them would), so a page never gets that permission from Still. Muted video
-  still plays by itself, and Still's own play control counts as the user acting.
+  Fermata's own scripts run without counting as a user action (WebView2's usual way of
+  running them would), so a page never gets that permission from Fermata. Muted video
+  still plays by itself, and Fermata's own play control counts as the user acting.
 - **Keep this site signed in** (in the menu, for the active page's site): closing
-  Still normally signs out of everything, since the whole profile is deleted. For the
+  Fermata normally signs out of everything, since the whole profile is deleted. For the
   sites chosen, the lasting cookies (what a "remember me" sign-in sets) are kept in
   `signed-in.bin` next to `preferences.json`, encrypted for the Windows user (DPAPI),
   so they are useless copied to another account or PC. They are put back when the
-  engine first starts, and their cookies are not forgotten while Still runs. Cookies
+  engine first starts, and their cookies are not forgotten while Fermata runs. Cookies
   that end with the session and other site storage are not kept, so a site that
   keeps its sign-in there still signs out. The file is written after a page of a
-  kept site loads and when Still closes; it is deleted once no site is kept.
+  kept site loads and when Fermata closes; it is deleted once no site is kept.
   Isolated tabs never use it.
 - Bookmarks are kept in `bookmarks.txt` next to `preferences.json`, as plain text
   (address and title). The downloads list (`Ctrl+J`) is kept only in memory, like
   the history.
 - **Set as default browser…** writes the entries Windows needs for a browser under
-  `HKEY_CURRENT_USER` (`Software\Classes\StillURL`,
-  `Software\Clients\StartMenuInternet\Still` and a `Still` value in
-  `Software\RegisteredApplications`), pointing at that copy of `Still.exe`, and opens
+  `HKEY_CURRENT_USER` (`Software\Classes\FermataURL`,
+  `Software\Clients\StartMenuInternet\Fermata` and a `Fermata` value in
+  `Software\RegisteredApplications`), pointing at that copy of `Fermata.exe`, and opens
   Windows' Default apps page, where the choice is made. Nothing is written before
-  that; **Remove Still from Windows' browsers** deletes all of it. A link from
-  another app opens as a new tab in the Still already running (only http and https
+  that; **Remove Fermata from Windows' browsers** deletes all of it. A link from
+  another app opens as a new tab in the Fermata already running (only http and https
   addresses are accepted).
 - With "No referrer to other sites" (a setting, off by default) pages send their
   address only to their own site: links, frames, images and requests to other sites
@@ -163,7 +163,7 @@ abandoned profiles are removed before a later session starts.
 - The picture-in-picture player reads what a page plays (the "now playing" details a
   page gives the system's media controls, and the player's time) through the
   engine's own protocol, not a page script. To offer previous, next and seeking, a
-  small script notes which of those actions the page handles; Still asks it through
+  small script notes which of those actions the page handles; Fermata asks it through
   an event whose name is random and new every session, and it adds nothing the page
   can call. The player downloads nothing (no artwork).
 - Password autosave and general autofill disabled at generic and native layers.
@@ -176,12 +176,12 @@ abandoned profiles are removed before a later session starts.
 - The first YouTube page of a session
   gets YouTube's own dark-theme cookie (`PREF=f6=40000000`, no identifier) before it
   is drawn, so it opens dark instead of flashing white. It is deleted with every other
-  cookie when Still closes.
+  cookie when Fermata closes.
 - Cookie banners are answered with "reject" where a plain reject control exists
   (a button, or a clickable label inside the banner); "accept or pay" walls are left
   alone.
-- Going back after a tab slept uses the pages Still remembers for that tab, kept in
-  memory only and gone when the tab or Still closes. For the mouse's back button, a
+- Going back after a tab slept uses the pages Fermata remembers for that tab, kept in
+  memory only and gone when the tab or Fermata closes. For the mouse's back button, a
   one-line listener runs in a separate script world the page cannot see or reach; it
   holds only the previous address and acts only when the page has no history of its
   own.
@@ -193,7 +193,7 @@ abandoned profiles are removed before a later session starts.
 - Every site is asked for US English (`Accept-Language: en-US`), the most common
   setting, whatever language Windows uses.
 - Permissions chosen in the settings menu ("Refuse without asking") are refused
-  silently. For the others Still asks ("Allow meet.google.com to use your camera?",
+  silently. For the others Fermata asks ("Allow meet.google.com to use your camera?",
   No by default) and remembers the answer for that site in `sitePermissions` in
   preferences.json; answers given in isolated tabs are not remembered. The menu's
   **Site exceptions** lists every remembered answer, HTTPS exception and site kept
@@ -204,41 +204,41 @@ abandoned profiles are removed before a later session starts.
   at once are asked for. With clipboard reading refused a page's own "Paste" button
   does nothing; `Ctrl+V` still works.
 - Copies are cleared from the clipboard after 10 seconds, as KeePassXC does with
-  passwords, and when Still closes, unless something else was copied since. That
+  passwords, and when Fermata closes, unless something else was copied since. That
   covers addresses copied from the address bar and text copied in pages (`Ctrl+C`,
   right-click Copy and sites' own "Copy" buttons).
 - Copies are kept out of Windows' clipboard history (`Win+V`), cloud clipboard sync
-  and clipboard manager apps: Still writes them marked with Windows' exclusion
+  and clipboard manager apps: Fermata writes them marked with Windows' exclusion
   formats, so Windows never records them. That covers the address bar, `Ctrl+C` (and
   `Ctrl+Insert`) in pages, including text fields and copies a page rewrites, and the
   menu's Copy, Copy link, Copy image link and Copy image. A script in a separate
   "isolated world", which pages cannot see or reach, cancels the engine's copy and
-  keeps it for Still; Still reads images from what the page already loaded (no new
+  keeps it for Fermata; Fermata reads images from what the page already loaded (no new
   download) and decodes them with Windows' own image decoders. Copies the engine
   still writes (a site's own copy button, a cut, an image Windows cannot decode such
-  as SVG) are recorded by Windows at once, so Still takes them over: it deletes the
+  as SVG) are recorded by Windows at once, so Fermata takes them over: it deletes the
   entry and puts the copy back marked, within milliseconds; in those milliseconds
   cloud sync, if set to sync automatically, could send it. Sites' copy buttons are
   left to the engine on purpose: catching them would mean changing functions pages
-  can inspect, which would make Still easier to fingerprint. Copies keep only what was
+  can inspect, which would make Fermata easier to fingerprint. Copies keep only what was
   copied: Chromium's page address is left out (an image's own address stays with
   "Copy image", as in other browsers).
 - "Hide from screenshots and screen sharing" (a setting, off by default) leaves
-  Still's window, page included, out of screenshots, recordings and screen sharing,
-  so sharing the whole screen does not show it. Still's own screenshots then miss it
+  Fermata's window, page included, out of screenshots, recordings and screen sharing,
+  so sharing the whole screen does not show it. Fermata's own screenshots then miss it
   too.
 - Developer tools open only with the `F12` shortcut. Pages cannot open them, and the
   right-click "Inspect" item and `Ctrl+Shift+I` stay off. Some optional DevTools
   panels (such as the Welcome tab) load from Microsoft; turned off once, they stay
   off, since DevTools settings are kept between sessions.
 - Only HTTP, HTTPS, and the blank document WebView2 starts popups with may navigate.
-- No Still telemetry service or analytics dependency.
+- No Fermata telemetry service or analytics dependency.
 - Visual preferences are data, not executable code. They cannot disable
   clear-on-close, enable history/password storage, or enable telemetry.
 
 ## Limits
 
-Still reduces local residue and common tracking. It does not make a user anonymous,
+Fermata reduces local residue and common tracking. It does not make a user anonymous,
 hide an IP address, replace Tor, stop fingerprinting, inspect TLS, or guarantee
 every advertisement and tracker is blocked. Network providers, DNS services,
 visited sites, the operating-system web runtime, and the configured search engine
@@ -252,7 +252,7 @@ common anyway: pages, frames from other sites and workers are told the time zone
 UTC and the PC has 4 processor cores. The engine itself reports them (each frame is
 held back until it is set up), so no page script can tell. Sites then show times in
 UTC. Language is always US English. Test sites
-such as EFF's Cover Your Tracks will call Still's fingerprint (nearly) unique, as
+such as EFF's Cover Your Tracks will call Fermata's fingerprint (nearly) unique, as
 they do for almost every ordinary browser; its graphics-card values give the most
 away.
 
@@ -260,7 +260,7 @@ Third-party cookie blocking is Chromium's own; third-party storage is already
 partitioned per site by WebView2. It is not a claim that every future storage
 mechanism or site workaround (such as redirect "bounce" tracking) is defeated.
 Forgetting sites does not clear the HTTP cache, which WebView2 already keeps apart
-per site and deletes when Still closes.
+per site and deletes when Fermata closes.
 
 Deleting files cannot guarantee forensic erasure on every filesystem. A hostile
 operating system, compromised WebView2 runtime, screen capture, malware, or an

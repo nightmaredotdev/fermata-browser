@@ -1,13 +1,13 @@
-//! Sites kept signed in. Still's profile is thrown away when it closes, which signs
+//! Sites kept signed in. Fermata's profile is thrown away when it closes, which signs
 //! out of every site; for the sites listed in `keepSignedIn` (chosen from the menu),
 //! the lasting cookies (the ones a "remember me" sign-in sets) are kept in
 //! `signed-in.bin`, encrypted for the Windows user (DPAPI), and put back the first time
 //! the engine starts. Cookies that end with the session, and other site storage, are
 //! not kept, as in any browser closed and opened again.
 //!
-//! The file is written after a page of a kept site finishes loading, and when Still
+//! The file is written after a page of a kept site finishes loading, and when Fermata
 //! closes with a page open. Isolated tabs never read or write it. Those sites' cookies
-//! are also left alone while Still runs, when sites not open in a tab are forgotten.
+//! are also left alone while Fermata runs, when sites not open in a tab are forgotten.
 
 use crate::{privacy, site, state};
 use serde_json::{json, Value};
@@ -110,7 +110,7 @@ pub fn restore(core: &ICoreWebView2, tab: u64) {
         Ok(())
     })();
     if let Err(error) = result {
-        eprintln!("Still could not restore kept sign-ins: {error}");
+        eprintln!("Fermata could not restore kept sign-ins: {error}");
     }
 }
 
@@ -146,7 +146,7 @@ pub fn save(core: &ICoreWebView2, tab: u64, then: impl FnOnce() + 'static) {
             })
     };
     if let Err(error) = result {
-        eprintln!("Still could not save kept sign-ins: {error}");
+        eprintln!("Fermata could not save kept sign-ins: {error}");
         finish(&then);
     }
 }

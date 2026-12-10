@@ -1,6 +1,6 @@
 # Visual customization
 
-Still's settings are a small menu under the settings icon, also opened with `Ctrl+,`. Users never need to edit code.
+Fermata's settings are a small menu under the settings icon, also opened with `Ctrl+,`. Users never need to edit code.
 Keyboard shortcuts are documented in [SHORTCUTS.md](SHORTCUTS.md).
 
 ## Available controls
@@ -9,7 +9,7 @@ The menu keeps only settings that can break a site or a feature, so they can be
 flipped when needed. Everything else is fixed.
 
 - The theme is fixed dark: one monochrome palette for top bars, panels, address bar,
-  and tabs. Sites are told Still is dark (`prefers-color-scheme`), so those with
+  and tabs. Sites are told Fermata is dark (`prefers-color-scheme`), so those with
   their own dark design use it; others look as their authors made them. To test a
   site's light design, open the developer tools (`F12`), then More tools →
   Rendering → "Emulate CSS media feature prefers-color-scheme".
@@ -27,7 +27,7 @@ flipped when needed. Everything else is fixed.
 Text typed in the address bar that is not an address goes to the search engine. The
 menu's **Search engine** offers DuckDuckGo (the default), Brave Search, Startpage,
 Mullvad Leta and Mojeek. Any other engine can be set as `searchUrl` in
-`%APPDATA%\org.stillbrowser.app\preferences.json` while Still is closed; `%s` marks
+`%APPDATA%\Fermata\preferences.json` while Fermata is closed; `%s` marks
 where the query goes (DuckDuckGo Lite, for one:
 `https://lite.duckduckgo.com/lite/?q=%s`).
 
@@ -52,7 +52,7 @@ the settings menu: an unreachable engine then shows an error page.
 The development setup lives in `~/searxng` inside WSL (Ubuntu): a
 `docker-compose.yml` running the official `searxng/searxng` image, bound to
 `127.0.0.1:8080` only, with all capabilities dropped and logs capped at 1 MB, and
-`config/settings.yml`. WSL forwards the port, so Still on Windows reaches it at
+`config/settings.yml`. WSL forwards the port, so Fermata on Windows reaches it at
 `localhost:8080`. Docker starts with WSL (systemd) and the container restarts with
 Docker.
 
@@ -70,15 +70,15 @@ Also: autocomplete off (the default sends every keystroke typed on the results
 page to DuckDuckGo), no favicon lookups, image proxy on, rate limiter off (no
 Valkey/Redis container), a small outgoing connection pool, only the calculator,
 unit converter and tracker-URL remover plugins, and the query in the page title so
-Still's tab shows it. Test a single engine with its bang: `!mjk`, `!ddg`,
+Fermata's tab shows it. Test a single engine with its bang: `!mjk`, `!ddg`,
 `!mjkimg`, `!ddi`. DuckDuckGo shows a CAPTCHA after bursts of searches; SearXNG pauses it
 and the other engine keeps answering.
 
 WSL itself does not start with Windows and stops when idle, so a Windows scheduled
-task, **"Still - keep WSL running"**, starts it hidden at logon
+task, **"Fermata - keep WSL running"**, starts it hidden at logon
 (`conhost.exe --headless wsl.exe -d Ubuntu --exec sleep infinity`) and keeps it
 alive. Manage it in Task Scheduler, or remove it with
-`Unregister-ScheduledTask -TaskName "Still - keep WSL running"` in PowerShell.
+`Unregister-ScheduledTask -TaskName "Fermata - keep WSL running"` in PowerShell.
 
 ```sh
 cd ~/searxng

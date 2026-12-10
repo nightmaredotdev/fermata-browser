@@ -256,8 +256,8 @@
   // A gate that keeps coming back after being answered means the answer does not stick
   // (the site reloads into it again), so after two answered loads within a minute it
   // is left for the user. The count lives in this tab's session storage, which goes
-  // when Still closes.
-  const AGE_KEY = 'still-age-answered';
+  // when Fermata closes.
+  const AGE_KEY = 'fermata-age-answered';
   const answeredLoads = () => {
     try {
       const [count, since] = (sessionStorage.getItem(AGE_KEY) || '0:0').split(':').map(Number);

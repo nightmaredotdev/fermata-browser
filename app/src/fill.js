@@ -1,4 +1,4 @@
-// Fills a login into the page. Run by Still in the main frame only, with the login
+// Fills a login into the page. Run by Fermata in the main frame only, with the login
 // KeePassXC returned for this page's site; `host` is the site that was asked for, so a
 // page that changed in the meantime gets nothing.
 (host, login, password) => {

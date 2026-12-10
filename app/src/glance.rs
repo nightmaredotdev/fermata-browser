@@ -56,11 +56,11 @@ pub fn open() -> Option<HWND> {
         let instance = GetModuleHandleW(None).ok()?;
         for (name, proc, style) in [
             (
-                w!("StillGlanceBackdrop"),
+                w!("FermataGlanceBackdrop"),
                 backdrop_proc as WindowProc,
                 CS_HREDRAW,
             ),
-            (w!("StillGlance"), window_proc as WindowProc, CS_DBLCLKS),
+            (w!("FermataGlance"), window_proc as WindowProc, CS_DBLCLKS),
         ] {
             let class = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -76,7 +76,7 @@ pub fn open() -> Option<HWND> {
         }
         let backdrop = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            w!("StillGlanceBackdrop"),
+            w!("FermataGlanceBackdrop"),
             w!(""),
             WS_POPUP,
             0,
@@ -93,8 +93,8 @@ pub fn open() -> Option<HWND> {
         // Owned by the backdrop, so it always sits above it.
         let Ok(panel) = CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            w!("StillGlance"),
-            w!("Still"),
+            w!("FermataGlance"),
+            w!("Fermata"),
             WS_POPUP | WS_CLIPCHILDREN,
             0,
             0,
@@ -255,7 +255,7 @@ unsafe extern "system" fn window_proc(
             browser::run(Action::CloseGlance);
             return LRESULT(0);
         }
-        // Alt+F4 closes the preview, not Still.
+        // Alt+F4 closes the preview, not Fermata.
         WM_CLOSE => {
             browser::run(Action::CloseGlance);
             return LRESULT(0);

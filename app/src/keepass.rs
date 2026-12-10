@@ -5,12 +5,12 @@
 //!
 //! The protocol is keepassxc-browser's: messages are JSON, and all but the key
 //! exchange are encrypted with NaCl crypto_box. KeePassXC itself matches logins to the
-//! site's address, which Still reads from the page's real URL, so a lookalike site gets
-//! nothing. The first use pairs Still with KeePassXC, which asks the user to approve
+//! site's address, which Fermata reads from the page's real URL, so a lookalike site gets
+//! nothing. The first use pairs Fermata with KeePassXC, which asks the user to approve
 //! it; the pairing key is kept encrypted for the Windows user (DPAPI).
 //!
 //! The pipe is read on the UI thread with a short timer, so waiting for KeePassXC (for
-//! example while the user approves or unlocks) never blocks Still.
+//! example while the user approves or unlocks) never blocks Fermata.
 
 use crate::{state, toolbar, window};
 use crypto_box::aead::Aead;
@@ -30,7 +30,7 @@ use windows::Win32::System::Pipes::PeekNamedPipe;
 const FILL_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/fill.js"));
 /// How often the pipe is checked while a request waits.
 const POLL_MS: u32 = 25;
-/// Most replies come at once; approving Still or unlocking the database takes a person.
+/// Most replies come at once; approving Fermata or unlocking the database takes a person.
 const QUICK: Duration = Duration::from_secs(5);
 const PERSON: Duration = Duration::from_secs(120);
 /// Pressing the shortcut again this soon on the same page fills the next login.
@@ -176,7 +176,7 @@ fn finish(message: Option<String>) {
 fn advance(request: &mut Request) -> Result<bool, String> {
     if Instant::now() > request.deadline {
         return Err(match request.step {
-            Step::Associate => "KeePassXC did not approve Still in time.".into(),
+            Step::Associate => "KeePassXC did not approve Fermata in time.".into(),
             _ if request.unlocking => "No KeePassXC database was opened in time.".into(),
             _ => "KeePassXC did not answer.".into(),
         });
@@ -222,7 +222,7 @@ fn advance(request: &mut Request) -> Result<bool, String> {
             let pairing = request.pairing.take().ok_or("Pairing failed.")?;
             let id = reply["id"].as_str().filter(|id| !id.is_empty());
             if reply["success"] != "true" || id.is_none() {
-                return Err("KeePassXC did not pair with Still.".into());
+                return Err("KeePassXC did not pair with Fermata.".into());
             }
             let pairing = Pairing {
                 id: id.unwrap_or_default().to_owned(),
@@ -295,7 +295,7 @@ fn error_text((code, message): (i64, String), host: &str) -> String {
     match code {
         1 => "No open KeePassXC database. Open one, then press again.".into(),
         6 => "KeePassXC denied access.".into(),
-        8 => "KeePassXC did not pair with Still.".into(),
+        8 => "KeePassXC did not pair with Fermata.".into(),
         15 => format!("No login from KeePassXC for {host}."),
         _ => format!("KeePassXC: {message}"),
     }
@@ -312,7 +312,7 @@ fn send_associate(request: &mut Request) -> Result<(), String> {
         "idKey": pairing.key,
     });
     request.pairing = Some(pairing);
-    toolbar::toast("Approve Still in KeePassXC (once).");
+    toolbar::toast("Approve Fermata in KeePassXC (once).");
     send(request, Step::Associate, message, PERSON, false)
 }
 

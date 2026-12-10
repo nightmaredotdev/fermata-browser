@@ -1,4 +1,4 @@
-//! The temporary profile, and everything Still sets up on each tab's view: settings,
+//! The temporary profile, and everything Fermata sets up on each tab's view: settings,
 //! the ad and cookie hooks, permission refusals and the events that feed the toolbar.
 
 use crate::{browser, state, state::View, window};
@@ -32,13 +32,17 @@ const MEDIA_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/media.js"));
 const REFERRER_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/referrer.js"));
 const COPY_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/copy.js"));
 /// The isolated world `copy.js` runs in, out of the page's sight.
-const COPY_WORLD: &str = "still-copy";
+const COPY_WORLD: &str = "fermata-copy";
 
 pub fn create_session_directory() -> Result<(PathBuf, File), String> {
-    let root = std::env::temp_dir().join("still-browser-sessions");
+    let root = std::env::temp_dir().join("fermata-sessions");
     fs::create_dir_all(&root)
         .map_err(|error| format!("Could not create the temporary session root: {error}"))?;
     remove_stale_sessions(&root);
+    // Profiles left by a crash under Fermata's old name, Still.
+    let old = std::env::temp_dir().join("still-browser-sessions");
+    remove_stale_sessions(&old);
+    let _ = fs::remove_dir(old);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -230,7 +234,7 @@ thread_local! {
     /// Per tab, the plain-HTTP address whose HTTPS version is loading, and that
     /// navigation's id once it has started.
     static UPGRADING: RefCell<Vec<Upgrading>> = const { RefCell::new(Vec::new()) };
-    /// Hosts without HTTPS, allowed over plain HTTP until Still closes.
+    /// Hosts without HTTPS, allowed over plain HTTP until Fermata closes.
     static PLAIN_HOSTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Navigations cancelled to load a better address (HTTPS, or without tracking
     /// parameters) once they have finished: tab, navigation id, address.
@@ -462,7 +466,7 @@ fn stored(site: String, storage: Stored) {
 }
 
 /// The sites open in a tab (awake or asleep): each tab's page, and the sites it went
-/// through on the way there since an address was last chosen in Still. A sign-in often
+/// through on the way there since an address was last chosen in Fermata. A sign-in often
 /// runs through other sites (Jira through id.atlassian.com, then the company's sign-in
 /// page), which keep its state in cookies until it returns.
 fn open_sites() -> Vec<String> {
@@ -648,7 +652,7 @@ fn find_media(
 ) {
     let prototype = serde_json::json!({
         "expression": "HTMLMediaElement.prototype",
-        "objectGroup": "still-query",
+        "objectGroup": "fermata-query",
     });
     devtools(core, "Runtime.evaluate", prototype, move |core, reply| {
         let Some(prototype) = reply
@@ -657,11 +661,11 @@ fn find_media(
         else {
             return then(core, None);
         };
-        let release = serde_json::json!({ "objectGroup": "still-media" });
+        let release = serde_json::json!({ "objectGroup": "fermata-media" });
         devtools(core, "Runtime.releaseObjectGroup", release, |_, _| {});
         let query = serde_json::json!({
             "prototypeObjectId": prototype,
-            "objectGroup": "still-media",
+            "objectGroup": "fermata-media",
         });
         devtools(core, "Runtime.queryObjects", query, move |core, reply| {
             let list = reply
@@ -675,7 +679,7 @@ fn find_media(
                     lists.push((tab, list.clone()));
                 }
             });
-            let release = serde_json::json!({ "objectGroup": "still-query" });
+            let release = serde_json::json!({ "objectGroup": "fermata-query" });
             devtools(core, "Runtime.releaseObjectGroup", release, |_, _| {});
             then(core, list);
         });
@@ -719,7 +723,7 @@ pub fn pause_media(core: &ICoreWebView2, tab: u64) {
         tab,
         PAUSE,
         extra,
-        "still-paused",
+        "fermata-paused",
         paused_some,
         move |reply| {
             if let Some(paused) = reply
@@ -760,7 +764,7 @@ pub fn change_volume(
         tab,
         VOLUME,
         extra,
-        "still-query",
+        "fermata-query",
         reached,
         move |reply| {
             if let Some(volume) = reply
@@ -787,12 +791,12 @@ pub fn resume_media(core: &ICoreWebView2, tab: u64) {
     };
     let call = serde_json::json!({ "objectId": paused, "functionDeclaration": PLAY });
     devtools(core, "Runtime.callFunctionOn", call, |core, _| {
-        let release = serde_json::json!({ "objectGroup": "still-paused" });
+        let release = serde_json::json!({ "objectGroup": "fermata-paused" });
         devtools(core, "Runtime.releaseObjectGroup", release, |_, _| {});
     });
 }
 
-/// The name of the event Still asks media.js through: random, new every session.
+/// The name of the event Fermata asks media.js through: random, new every session.
 fn media_event() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
@@ -846,27 +850,35 @@ pub fn now_playing(
     } else {
         |_: &serde_json::Value| true
     };
-    on_media(core, tab, READ, extra, "still-query", found, move |reply| {
-        let value = reply.as_ref().map(|reply| &reply["result"]["value"]);
-        then(value.filter(|value| value.is_object()).map(|value| {
-            let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
-            NowPlaying {
-                title: text("title"),
-                artist: text("artist"),
-                actions: value["actions"]
-                    .as_array()
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|action| action.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                position: value["position"].as_f64(),
-                duration: value["duration"].as_f64(),
-                playing: value["playing"] == true,
-            }
-        }));
-    });
+    on_media(
+        core,
+        tab,
+        READ,
+        extra,
+        "fermata-query",
+        found,
+        move |reply| {
+            let value = reply.as_ref().map(|reply| &reply["result"]["value"]);
+            then(value.filter(|value| value.is_object()).map(|value| {
+                let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+                NowPlaying {
+                    title: text("title"),
+                    artist: text("artist"),
+                    actions: value["actions"]
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|action| action.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    position: value["position"].as_f64(),
+                    duration: value["duration"].as_f64(),
+                    playing: value["playing"] == true,
+                }
+            }));
+        },
+    );
 }
 
 /// Runs one of the page's media actions ("previoustrack", "nexttrack"), as the
@@ -890,7 +902,7 @@ pub fn seek_media(core: &ICoreWebView2, tab: u64, seconds: f64) {
         "arguments": [{ "value": media_event() }, { "value": seconds }],
         "returnByValue": true,
     });
-    on_media(core, tab, SEEK, extra, "still-query", |_| true, |_| {});
+    on_media(core, tab, SEEK, extra, "fermata-query", |_| true, |_| {});
 }
 
 /// Plays the page's main player (the one that played last), when the page itself
@@ -899,13 +911,13 @@ pub fn play_media(core: &ICoreWebView2, tab: u64) {
     const PLAY: &str = "function(){const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const main=all.filter((media)=>media.currentTime>0).sort((a,b)=>b.currentTime-a.currentTime)[0]||all[0];if(main)main.play().catch(()=>{});return !!main}";
     let extra = serde_json::json!({ "returnByValue": true });
     let found = |reply: &serde_json::Value| reply["result"]["value"] == true;
-    on_media(core, tab, PLAY, extra, "still-query", found, |_| {});
+    on_media(core, tab, PLAY, extra, "fermata-query", found, |_| {});
 }
 
 /// Lets the mouse's back button go on through the tab's trail once the engine's
 /// history has ended (the tab slept and woke since; see `browser::history_step`).
 /// When the page just loaded has a page before it in the trail, a listener in a script
-/// world of Still's own (pages cannot see it) opens that page on a back click, only
+/// world of Fermata's own (pages cannot see it) opens that page on a back click, only
 /// when the page's own history has nothing to go back to.
 fn listen_for_back_button(core: &ICoreWebView2, tab: u64) {
     let before = state::with(|browser| {
@@ -931,7 +943,7 @@ fn listen_for_back_button(core: &ICoreWebView2, tab: u64) {
             else {
                 return;
             };
-            let world = serde_json::json!({ "frameId": frame, "worldName": "still-history" });
+            let world = serde_json::json!({ "frameId": frame, "worldName": "fermata-history" });
             devtools(
                 core,
                 "Page.createIsolatedWorld",
@@ -966,10 +978,10 @@ fn catch_copies(core: &ICoreWebView2) {
 
 /// Takes the copy `copy.js` kept, and the world's clearing of it.
 const TAKE_COPY: &str =
-    "(()=>{const c=typeof stillCopy=='string'?stillCopy:null;stillCopy=null;return c})()";
+    "(()=>{const c=typeof fermataCopy=='string'?fermataCopy:null;fermataCopy=null;return c})()";
 /// Copies the selection as the menu's "Copy" would, for `copy.js` to keep, then takes it.
-const COPY_NOW: &str = "(()=>{stillArmed=Date.now();document.execCommand('copy');\
-     const c=stillCopy;stillCopy=null;return c})()";
+const COPY_NOW: &str = "(()=>{fermataArmed=Date.now();document.execCommand('copy');\
+     const c=fermataCopy;fermataCopy=null;return c})()";
 /// After a copy key, when to look for the copy (`copy.js` keeps it for a second).
 const COLLECT_AFTER_MS: [u32; 4] = [30, 120, 350, 800];
 
@@ -1060,10 +1072,10 @@ fn take_copy(core: &ICoreWebView2, frame: Option<String>, expression: &'static s
 }
 
 /// The menu's "Copy", "Copy link address", "Copy image address" and "Copy image"
-/// become Still's own items, which write to the clipboard marked to stay out of Windows'
+/// become Fermata's own items, which write to the clipboard marked to stay out of Windows'
 /// clipboard history and cloud sync (see `clipboard`). "Copy image" only when the image
 /// can be read from what the page loaded and decoded; otherwise the engine's item
-/// stays, and Still takes its copy over.
+/// stays, and Fermata takes its copy over.
 fn own_copy_items(core: &ICoreWebView2, args: &ICoreWebView2ContextMenuRequestedEventArgs) {
     let Ok(items) = (unsafe { args.MenuItems() }) else {
         return;
@@ -1163,7 +1175,7 @@ fn own_copy_items(core: &ICoreWebView2, args: &ICoreWebView2ContextMenuRequested
     );
 }
 
-/// Puts a command of Still's in the menu in place of `item`, with the same label.
+/// Puts a command of Fermata's in the menu in place of `item`, with the same label.
 fn replace_item(
     items: &ICoreWebView2ContextMenuItemCollection,
     index: u32,
@@ -1228,7 +1240,7 @@ fn devtools(
     mut params: serde_json::Value,
     then: impl FnOnce(&ICoreWebView2, Option<serde_json::Value>) + 'static,
 ) {
-    // Still's own media controls act for the user: pages may only start sound after a
+    // Fermata's own media controls act for the user: pages may only start sound after a
     // user action, and a click on the tab's dot is one (`run_script` says otherwise).
     if method.starts_with("Runtime.") {
         if let Some(params) = params.as_object_mut() {
@@ -1312,13 +1324,13 @@ fn sweep(core: &ICoreWebView2) {
         }
     })();
     if let Err(error) = result {
-        eprintln!("Still could not delete cookies of closed sites: {error}");
+        eprintln!("Fermata could not delete cookies of closed sites: {error}");
     }
 }
 
 /// What sites are told the browser is. WebView2 adds its own brand ("Microsoft Edge
 /// WebView2") to the client hints that every request and `navigator.userAgentData`
-/// carry, which marks Still as an app embedding WebView2: a far smaller crowd than
+/// carry, which marks Fermata as an app embedding WebView2: a far smaller crowd than
 /// Edge. The real brand list is repeated without that brand, so pages and their frames
 /// see plain Edge; nothing else about the browser changes. The list can only be read
 /// on a secure page, so it is read on the first HTTPS page and kept in `brands.json`
@@ -1485,7 +1497,7 @@ const FINGERPRINT: [(&str, &str); 2] = [
         r#"{"hardwareConcurrency":4}"#,
     ),
 ];
-/// New frames and workers wait, paused, until Still has set them up.
+/// New frames and workers wait, paused, until Fermata has set them up.
 const AUTO_ATTACH: &str = r#"{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}"#;
 
 /// Reads the brand list on a loaded HTTPS page if it is not known yet, then applies it
@@ -1544,7 +1556,7 @@ fn read_brands(core: &ICoreWebView2) {
     }
 }
 
-/// Sites are told Still is dark (`prefers-color-scheme`), like its toolbar. Only sites
+/// Sites are told Fermata is dark (`prefers-color-scheme`), like its toolbar. Only sites
 /// with their own light and dark designs change; others look as their authors made
 /// them. To test a site's light design, use the developer tools' Rendering panel.
 fn set_color_scheme(core: &ICoreWebView2) {
@@ -1780,7 +1792,7 @@ pub fn ask_permissions() {
             text.push_str(if isolated {
                 "\n\nIn an isolated tab, the answer is not remembered."
             } else {
-                "\n\nStill remembers the answer for this site. The menu's Site exceptions can undo it."
+                "\n\nFermata remembers the answer for this site. The menu's Site exceptions can undo it."
             });
             let answer = unsafe {
                 MessageBoxW(
@@ -1852,7 +1864,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         // What a new view shows before its page paints, so it never flashes white. Once
         // a page has loaded, white, as in other browsers: a page that paints no
         // background of its own expects white behind its text. Sites with a dark theme
-        // use it (they are told Still is dark) and paint it themselves.
+        // use it (they are told Fermata is dark) and paint it themselves.
         if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
             let _ = controller2.SetDefaultBackgroundColor(background);
             let core2: ICoreWebView2_2 = core.cast()?;
@@ -2103,7 +2115,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                     // A zoom set from code does not always raise ZoomFactorChanged.
                     browser::zoom_changed(tab, 1.0);
                 } else if let (true, Some(sender)) = (is_copy_key(key), &sender) {
-                    // The page copies as usual; `copy.js` keeps the copy for Still.
+                    // The page copies as usual; `copy.js` keeps the copy for Fermata.
                     if let Ok(core) = sender.CoreWebView2() {
                         copy_key_pressed(&core);
                     }
@@ -2221,7 +2233,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         )?;
 
         // Permissions chosen in the settings menu are refused without asking. For the
-        // rest Still asks, and remembers the answer for the site (see `ask_permissions`).
+        // rest Fermata asks, and remembers the answer for the site (see `ask_permissions`).
         core.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else {
@@ -2342,7 +2354,7 @@ pub fn apply_optional_protections(core: &ICoreWebView2, ad_tracker_blocking: boo
         }
     })();
     if let Err(error) = result {
-        eprintln!("Still could not update tracking prevention: {error}");
+        eprintln!("Fermata could not update tracking prevention: {error}");
     }
 }
 

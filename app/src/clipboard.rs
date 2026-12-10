@@ -1,15 +1,15 @@
 //! Copies are cleared from the clipboard after 10 seconds, as KeePassXC does with
-//! passwords, and when Still closes, unless something else was copied since. That
+//! passwords, and when Fermata closes, unless something else was copied since. That
 //! covers addresses copied from the address bar and text copied in pages.
 //!
 //! Copies are kept out of Windows' clipboard history (Win+V), cloud clipboard sync and
 //! clipboard managers by marking them with Windows' exclusion formats, so Windows never
-//! records them. Still writes address-bar copies itself, and page copies where it can:
-//! `copy.js` cancels a page's copy and keeps it, and Still writes it (see
-//! `privacy::take_copy`); the menu's copy items are Still's own (see
+//! records them. Fermata writes address-bar copies itself, and page copies where it can:
+//! `copy.js` cancels a page's copy and keeps it, and Fermata writes it (see
+//! `privacy::take_copy`); the menu's copy items are Fermata's own (see
 //! `privacy::own_copy_items`). Copies the engine still writes (a cut, a page copying
 //! through `navigator.clipboard`, an image that could not be read) Windows records at
-//! once, so Still takes them over: it keeps what the page
+//! once, so Fermata takes them over: it keeps what the page
 //! copied (minus the page's address that Chromium adds, twice), waits for Windows to record
 //! it, deletes that entry (which also empties the clipboard: Windows does so when the
 //! newest entry goes), and puts the copy back, marked. Pasting works throughout but
@@ -47,7 +47,7 @@ const SOURCE_URL: &str = "Chromium internal source URL";
 pub type Formats = Vec<(u32, Vec<u8>)>;
 
 thread_local! {
-    /// The clipboard's sequence number right after the last copy from Still; 0 for none.
+    /// The clipboard's sequence number right after the last copy from Fermata; 0 for none.
     static OWN: Cell<u32> = const { Cell::new(0) };
     /// A page copy being taken over: its formats, and the clipboard's sequence number
     /// while it held it.
@@ -240,7 +240,7 @@ fn remember() {
 }
 
 /// The clipboard changed: if a page copied (the engine's browser process owns the
-/// clipboard), Still takes the copy over.
+/// clipboard), Fermata takes the copy over.
 pub fn changed() {
     let owner = unsafe { GetClipboardOwner() };
     let Ok(owner) = owner else {
@@ -471,7 +471,7 @@ pub fn put_back() {
     remember();
 }
 
-/// Clears the clipboard if it still holds Still's last copy.
+/// Clears the clipboard if it still holds Fermata's last copy.
 pub fn clear() {
     window::kill_timer(window::CLIPBOARD_TIMER);
     let own = OWN.replace(0);

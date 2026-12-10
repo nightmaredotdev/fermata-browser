@@ -176,13 +176,13 @@ fn create() -> Option<HWND> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: w!("StillPanel"),
+            lpszClassName: w!("FermataPanel"),
             ..Default::default()
         };
         RegisterClassExW(&class);
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("StillPanel"),
+            w!("FermataPanel"),
             w!(""),
             WS_POPUP,
             0,

@@ -7,11 +7,11 @@
 # Building the standard library needs an explicit target. With one, these flags also
 # stay out of build scripts, which run on the prebuilt standard library.
 target = "x86_64-pc-windows-msvc"
-# A panic ends Still at once, without formatting a message or a backtrace no one sees
-# (Still has no console), which leaves that code out of the exe.
+# A panic ends Fermata at once, without formatting a message or a backtrace no one sees
+# (Fermata has no console), which leaves that code out of the exe.
 rustflags = ['-Zunstable-options', '-Cpanic=immediate-abort']
 
-# The standard library is compiled with Still, for size, instead of the prebuilt one
+# The standard library is compiled with Fermata, for size, instead of the prebuilt one
 # (built for speed).
 [unstable]
 build-std = ["std", "panic_abort"]

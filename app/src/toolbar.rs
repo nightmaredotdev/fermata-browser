@@ -1,6 +1,6 @@
-//! Still's toolbar, drawn natively with GDI in a child window of the main window: the
+//! Fermata's toolbar, drawn natively with GDI in a child window of the main window: the
 //! address box (a standard Windows edit control), the tab strip, the settings menu and
-//! the window controls. No webview or renderer process is spent on Still's own interface.
+//! the window controls. No webview or renderer process is spent on Fermata's own interface.
 //!
 //! Everything runs on the UI thread. The public functions post messages to the toolbar
 //! window rather than drawing at once, so they are safe to call from any handler.
@@ -106,7 +106,7 @@ mod native {
         static PENDING_TOAST: RefCell<Option<String>> = const { RefCell::new(None) };
         /// Set when a key press in the address box was handled, so its character is dropped.
         static SUPPRESS_CHAR: Cell<bool> = const { Cell::new(false) };
-        /// Set while Still itself changes the address box's text: no suggestions.
+        /// Set while Fermata itself changes the address box's text: no suggestions.
         static SETTING_TEXT: Cell<bool> = const { Cell::new(false) };
         /// The picture-in-picture tab and where its sound controls are in its strip.
         static PIP_SOUND: Cell<Option<(u64, SoundZones)>> = const { Cell::new(None) };
@@ -124,7 +124,7 @@ mod native {
         active_tab: u32,
     }
 
-    /// Still's only colours: the theme is fixed dark.
+    /// Fermata's only colours: the theme is fixed dark.
     const DARK: Palette = Palette {
         ink: 0xf1f1f1,
         muted: 0xa9a9a9,
@@ -1178,7 +1178,7 @@ mod native {
                 lpfnWndProc: Some(toolbar_proc),
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                lpszClassName: w!("StillToolbar"),
+                lpszClassName: w!("FermataToolbar"),
                 ..Default::default()
             };
             RegisterClassW(&class);
@@ -1188,7 +1188,7 @@ mod native {
             let _ = GetClientRect(root, &mut client);
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
-                w!("StillToolbar"),
+                w!("FermataToolbar"),
                 w!(""),
                 WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
                 0,
@@ -1417,7 +1417,7 @@ mod native {
                             match mode {
                                 Mode::Find => crate::find::search(&edit_text(edit)),
                                 Mode::List(kind) => crate::lists::filter(kind, &edit_text(edit)),
-                                // Only what the user types, not addresses Still shows.
+                                // Only what the user types, not addresses Fermata shows.
                                 Mode::Address
                                     if !SETTING_TEXT.get()
                                         && with(|ui| ui.focused).unwrap_or(false) =>
@@ -2009,7 +2009,7 @@ mod native {
             }
             WM_CHAR if wparam.0 >= 0x20 => warm_up(),
             WM_PASTE => warm_up(),
-            // Copies go through Still, so Windows keeps them out of clipboard history.
+            // Copies go through Fermata, so Windows keeps them out of clipboard history.
             WM_COPY | WM_CUT => {
                 copy_selection(hwnd, message == WM_CUT);
                 return LRESULT(0);
@@ -2579,7 +2579,7 @@ mod native {
                 menu,
                 MF_STRING,
                 UNREGISTER,
-                w!("Remove Still from Windows' browsers"),
+                w!("Remove Fermata from Windows' browsers"),
             );
         }
 
@@ -2627,7 +2627,7 @@ mod native {
             }
             UNREGISTER => {
                 crate::default_browser::unregister();
-                return toast("Still is no longer offered as a browser in Windows");
+                return toast("Fermata is no longer offered as a browser in Windows");
             }
             _ => {}
         }

@@ -29,17 +29,17 @@ const PAUSE_MEDIA_SCRIPT: &str =
     r#"document.querySelectorAll('audio,video').forEach((media) => media.pause());"#;
 const PAUSE_ANIMATIONS_SCRIPT: &str = r#"
 (() => {
-  let style = document.getElementById('__still_background_pause');
+  let style = document.getElementById('__fermata_background_pause');
   if (!style) {
     style = document.createElement('style');
-    style.id = '__still_background_pause';
+    style.id = '__fermata_background_pause';
     style.textContent = '*,*::before,*::after{animation-play-state:paused!important;transition:none!important}';
     document.documentElement.append(style);
   }
 })();
 "#;
 const RESUME_ANIMATIONS_SCRIPT: &str =
-    r#"document.getElementById('__still_background_pause')?.remove();"#;
+    r#"document.getElementById('__fermata_background_pause')?.remove();"#;
 
 /// What the toolbar, keyboard shortcuts and pages can ask for.
 pub enum Action {
@@ -102,7 +102,7 @@ pub enum Action {
     SetVolume(u64, f64),
     /// Opens a page from this session's history, or switches to a tab showing it.
     OpenHistory(String),
-    /// A link opened from another app (Still as the default browser): a new tab.
+    /// A link opened from another app (Fermata as the default browser): a new tab.
     OpenLink(String),
     /// Saves the kept sign-ins now (see `keep`).
     SaveSignIns,
@@ -1018,7 +1018,7 @@ thread_local! {
     static EFFICIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// While the window is minimized and nothing plays, the engine's processes and Still's
+/// While the window is minimized and nothing plays, the engine's processes and Fermata's
 /// own run in Windows' efficiency mode (EcoQoS): Windows runs them on slower, more
 /// efficient cores and clock speeds. Restoring the window, or a page starting to play
 /// sound, ends it.
@@ -1202,15 +1202,15 @@ pub fn pip_media_action(action: &str) {
     }
 }
 
-/// The player's play button: pauses what plays, plays again what Still paused, or
+/// The player's play button: pauses what plays, plays again what Fermata paused, or
 /// plays what the page paused itself (`playing` says what the page last reported).
 pub fn pip_play_pause(playing: bool) {
     let Some((id, view)) = pip_view() else {
         return;
     };
-    let paused_by_still =
+    let paused_by_fermata =
         state::with(|browser| browser.tab(id).is_some_and(|tab| tab.paused)).unwrap_or(false);
-    if playing || paused_by_still {
+    if playing || paused_by_fermata {
         return run(Action::TogglePlay(id));
     }
     privacy::play_media(&view.core, id);
@@ -1450,7 +1450,7 @@ fn remember_visit(browser: &mut Browser, url: &str, title: &str) {
     browser.history.push((url.to_owned(), title.to_owned()));
 }
 
-/// A web address another app asked Still to open, checked: only http(s).
+/// A web address another app asked Fermata to open, checked: only http(s).
 pub fn web_link(text: &str) -> Option<String> {
     let url = Url::parse(text.trim()).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.into())
@@ -1492,7 +1492,7 @@ pub fn active_site() -> Option<String> {
     (!isolated && !site.is_empty()).then_some(site)
 }
 
-/// Keeps `site` signed in after Still closes, or stops keeping it.
+/// Keeps `site` signed in after Fermata closes, or stops keeping it.
 pub fn toggle_keep_signed_in(site: &str) {
     let Some(mut config) = state::with(|browser| browser.config.clone()) else {
         return;
@@ -1507,11 +1507,11 @@ pub fn toggle_keep_signed_in(site: &str) {
     }
     run(Action::Preferences(Box::new(config)));
     toolbar::toast(&if keeping {
-        format!("{site} stays signed in after Still closes")
+        format!("{site} stays signed in after Fermata closes")
     } else {
-        format!("{site} is signed out when Still closes")
+        format!("{site} is signed out when Fermata closes")
     });
-    // Saved now (after the new list applies), so the choice holds even if Still does
+    // Saved now (after the new list applies), so the choice holds even if Fermata does
     // not close normally.
     run(Action::SaveSignIns);
 }
@@ -1669,7 +1669,7 @@ fn view_created(
         after_change();
         return;
     }
-    // A view without Still's protections is never used.
+    // A view without Fermata's protections is never used.
     if let Err(error) = privacy::harden(&view, id, toolbar::view_background()) {
         close_view(&view);
         let message = format!("Could not secure the tab view: {error}");
@@ -1856,7 +1856,7 @@ fn open_dev_tools() {
 
 /// Closes a tab and, if it was active, activates its opener or the tab before it.
 /// `remember` keeps its address for reopening; it is set only when the user closes the
-/// tab. The user closing the last tab closes Still; a page closing itself never does.
+/// tab. The user closing the last tab closes Fermata; a page closing itself never does.
 fn close_tab(id: u64, remember: bool) {
     if state::with(|browser| browser.fullscreen == Some(id)).unwrap_or(false) {
         set_fullscreen(id, false);
@@ -2119,7 +2119,7 @@ fn navigate(id: u64, input: &str) -> Result<(), String> {
         tab.title = display_title_from_url(&target);
         tab.last_active = Instant::now();
         tab.loading = true;
-        // A new address chosen in Still: what the old page went through is forgotten.
+        // A new address chosen in Fermata: what the old page went through is forgotten.
         tab.passed.clear();
         Some((tab.live_view(), tab.has_view()))
     })
@@ -2516,7 +2516,7 @@ fn step_trail(trail: &mut Vec<String>, address: &str) {
 /// Back or forward in a tab (`None`: the active one). Back goes through the engine's
 /// history, then, once that ends (the tab slept and woke since), through the tab's
 /// trail. `from_page` is a mouse button pressed in the page, which the engine answers
-/// itself when it can: only the trail is left to Still then.
+/// itself when it can: only the trail is left to Fermata then.
 pub fn history_step(id: Option<u64>, forward: bool, from_page: bool) {
     let Some(id) = id.or_else(active_id) else {
         return;
@@ -2723,9 +2723,9 @@ fn close_everything() {
 /// told the preferred one (see `privacy::set_color_scheme`), since forcing it turned the
 /// default text white on sites that paint their own light background.
 const PAGE_STYLE: &str = r#"(() => {
-  if (document.getElementById('__still_safe_page_style')) return;
+  if (document.getElementById('__fermata_safe_page_style')) return;
   const style = document.createElement('style');
-  style.id = '__still_safe_page_style';
+  style.id = '__fermata_safe_page_style';
   style.textContent = '*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}';
   document.documentElement.append(style);
 })();"#;
@@ -2851,7 +2851,7 @@ pub fn normalize_input(input: &str, search_template: &str) -> Result<String, Str
             return Ok(parsed.to_string());
         }
         if !host_with_port {
-            return Err("Still only opens HTTP and HTTPS addresses.".into());
+            return Err("Fermata only opens HTTP and HTTPS addresses.".into());
         }
     }
 

@@ -1,27 +1,34 @@
-# Still
+# Fermata
 
-Still is a lightweight, private Windows browser built to use as little RAM as possible.
+Fermata is a lightweight, private Windows browser built to use as little RAM as possible.
 
-## Launch Still
+## Launch Fermata
 
-1. Download `Still-1.0.0-beta.11-Windows-x64-portable.zip` from the official GitHub release.
+1. Download `Fermata-1.0.0-beta.11-Windows-x64-portable.zip` from the official GitHub release.
 2. Extract the ZIP file.
-3. Double-click `Still.exe`.
+3. Double-click `Fermata.exe`.
 
-Still supports Windows 10 and Windows 11. It is a single portable exe that installs nothing. Microsoft WebView2 is normally already installed with Windows; if it is missing, Still says so when you open a page.
+Fermata supports Windows 10 and Windows 11. It is a single portable exe that installs nothing. Microsoft WebView2 is normally already installed with Windows; if it is missing, Fermata says so when you open a page.
 
-Still is currently unsigned beta software. Windows may show **Unknown publisher**; this does not mean it detected malware. Only use downloads from this repository and compare their SHA-256 checksum with the one on the release page. A trusted signature is planned for a future release.
+Fermata is currently unsigned beta software. Windows may show **Unknown publisher**; this does not mean it detected malware. Only use downloads from this repository and compare their SHA-256 checksum with the one on the release page. A trusted signature is planned for a future release.
 
-## Customize Still
+## Customize Fermata
 
 Click the settings icon or press `Ctrl+,` to open the settings menu. No coding is required.
 
 The theme is fixed dark; the menu keeps only settings that can break a site or a feature.
 
-Changes apply and save immediately. To restore the low-RAM defaults, close Still and delete `%APPDATA%\org.stillbrowser.app\preferences.json`.
+Changes apply and save immediately. To restore the low-RAM defaults, close Fermata and delete `%APPDATA%\Fermata\preferences.json`.
 
 Double-click empty top-bar space (or press `Ctrl+T`) for a new tab and middle-click a tab to close it. See [docs/SHORTCUTS.md](docs/SHORTCUTS.md) for every shortcut.
 
 For the lowest memory use, keep one live tab. An empty tab runs no web engine at all, and sleep timing, background pausing, and no page preloading are already fixed. Software rendering in the settings menu trades CPU for less memory.
 
 Found a bug? Open a GitHub Issue.
+
+## Formerly Still
+
+Fermata was called Still until 1.0.0-beta.11. The first start of Fermata moves Still's
+settings, bookmarks, kept sign-ins and KeePassXC pairing to `%APPDATA%\Fermata`, and if
+Still was offered to Windows as a browser, offers Fermata in its place. Fermata began
+as a fork of the MIT-licensed Still by other authors, who are credited in `LICENSE`.

@@ -10,10 +10,10 @@ use oxc::{
 };
 
 fn main() {
-    // The exe icon (resource 1, see still.rc).
-    embed_resource::compile("still.rc", embed_resource::NONE)
+    // The exe icon (resource 1, see fermata.rc).
+    embed_resource::compile("fermata.rc", embed_resource::NONE)
         .manifest_optional()
-        .expect("could not compile still.rc");
+        .expect("could not compile fermata.rc");
     // Common Controls 6, which the address box needs for its placeholder text. The
     // linker writes the manifest itself, so there is no manifest file to maintain.
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
@@ -41,7 +41,7 @@ fn main() {
         )
         .unwrap();
     }
-    // fill.js is a single arrow function that Still calls with the login. A lone
+    // fill.js is a single arrow function that Fermata calls with the login. A lone
     // expression would be dropped as unused, so it is compacted as a default export,
     // which is then cut off again.
     let source = format!("export default {}", read("fill.js").trim());
@@ -53,7 +53,7 @@ fn main() {
         .expect("fill.js compacts to one exported function");
     fs::write(Path::new(&out).join("fill.js"), function.trim()).unwrap();
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=still.rc");
+    println!("cargo:rerun-if-changed=fermata.rc");
     println!("cargo:rerun-if-changed=icons");
 }
 

@@ -16,7 +16,7 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Close the active tab | `Ctrl+W` |
 | Next tab / previous tab (a list shows while `Ctrl` is held) | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Find in the page (in the address box) | `Ctrl+F`; `Enter` / `Shift+Enter` next / previous, `Escape` ends |
-| Search the pages visited since Still started | `Ctrl+H`; arrows and `Enter` open one, `Escape` ends |
+| Search the pages visited since Fermata started | `Ctrl+H`; arrows and `Enter` open one, `Escape` ends |
 | Bookmark the page, or remove its bookmark | `Ctrl+D` |
 | Search the bookmarks | `Ctrl+B`; arrows and `Enter` open one, `Shift+Delete` removes it |
 | Search this session's downloads | `Ctrl+J`; `Enter` opens the file, `Shift+Enter` shows it in its folder |
@@ -39,8 +39,8 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Leave the address bar | `Escape` (restores the page address) or `Enter` (navigates) |
 | Minimize / maximize / close the window | `Win+↓` / `Win+↑` / `Alt+F4` |
 
-Closing the last remaining tab closes Still, like closing the window; a page cannot
-close it by itself. Closing Still always clears browsing data. After `Alt+Tab`, keyboard focus returns to the active page.
+Closing the last remaining tab closes Fermata, like closing the window; a page cannot
+close it by itself. Closing Fermata always clears browsing data. After `Alt+Tab`, keyboard focus returns to the active page.
 
 ## Split view
 
@@ -98,9 +98,9 @@ mix (a 2×2 grid, four in a row, one large page beside two small ones).
 - **`Ctrl+F`** turns the address box into a find field for the active page: matches
   are highlighted, and the box ends with where the current one is ("3/12").
 - **`Ctrl+H`** turns the address box into a search through the pages visited since
-  Still started, newest first, listed under it. Typing filters by title or address;
+  Fermata started, newest first, listed under it. Typing filters by title or address;
   picking one switches to the tab showing it, or opens it in a new tab. The list is
-  kept only in memory, at most 200 pages, and closing Still forgets it.
+  kept only in memory, at most 200 pages, and closing Fermata forgets it.
 - **`Ctrl+B`** does the same with the bookmarks, and **`Ctrl+J`** with this
   session's downloads (`Enter` or a click opens the file; `Shift+Enter` or a
   right-click shows it in its folder). In any of these lists, `Shift+Delete` removes
@@ -117,7 +117,7 @@ mix (a 2×2 grid, four in a row, one large page beside two small ones).
 `Ctrl+Alt+N` opens a small text panel over the top-right of the page for jotting
 things down. `Escape` or `Ctrl+Alt+N` hides it and the text stays; pressing it while
 the page has focus brings the notes back to the front. The text is kept only in
-memory: it is never written to disk and is gone when Still closes.
+memory: it is never written to disk and is gone when Fermata closes.
 
 ## Sound
 
@@ -145,7 +145,7 @@ since sleeping would empty the jar.
 
 ## Picture-in-picture
 
-One tab can sit in a small window that stays above other windows, Still's included,
+One tab can sit in a small window that stays above other windows, Fermata's included,
 while the main window shows other tabs: a chat, music or a stream you keep in view.
 
 - `Ctrl+Alt+P` moves the active tab there: it leaves the tab strip, and the main
@@ -159,7 +159,7 @@ while the main window shows other tabs: a chat, music or a stream you keep in vi
   toolbar (dot, hollow while loading, and title) and moves the window; its edges
   resize it.
   It opens at the bottom-right of the screen and keeps its place and size until
-  Still closes.
+  Fermata closes.
 - **Double-click the strip** to bring the page back into the tab strip. **Middle-click the strip**, or press `Ctrl+W` inside the page, to close the
   tab. `Alt+F4` on the window brings the page back rather than closing it.
 - The page stays live and is never put to sleep, and it does not count towards
@@ -208,7 +208,7 @@ reads the page's state once a second; it reads nothing otherwise.
 - **Fullscreen** (a video's fullscreen button) hides the top bar and fills the screen;
   `Escape` or the page's own button leaves it, as does switching tabs.
 - **Ctrl+scroll** over a page zooms it. Any zoom other than 100% shows at the end of
-  the address box. Each tab keeps its own zoom, even after it sleeps, until Still closes.
+  the address box. Each tab keeps its own zoom, even after it sleeps, until Fermata closes.
 - **Drag a tab onto a page** to split: a see-through preview shows the half it will
   take, towards the nearest edge. In the middle of a page of a split, the preview
   covers the whole page and the drop swaps the two. On the outer edge of the page
@@ -237,7 +237,7 @@ reads the page's state once a second; it reads nothing otherwise.
   **Performance** (tabs kept in RAM, software rendering). At the bottom: **Import bookmarks…** and **Set as
   default browser…**. A choice applies and saves at once. A setting changed from its
   default shows a `•` after its name (submenus too, when anything inside differs).
-  Menus follow Still's dark look.
+  Menus follow Fermata's dark look.
 
 ## Keyboard and mouse parity
 
@@ -284,7 +284,7 @@ Titles hide once tabs get narrow; this is intentional.
 ## Changing shortcuts
 
 Shortcuts have no Settings control. Edit the `shortcuts` section of
-`%APPDATA%\org.stillbrowser.app\preferences.json` while Still is closed:
+`%APPDATA%\Fermata\preferences.json` while Fermata is closed:
 
 ```json
 "shortcuts": {
@@ -325,13 +325,13 @@ layouts that type characters with AltGr keep them.
 Use at least `Ctrl` or `Alt` so the combo does not interfere with typing.
 
 If a shortcut stops working, delete
-`preferences.json`. Still recreates it with the defaults on the next launch.
+`preferences.json`. Fermata recreates it with the defaults on the next launch.
 
 ## How it works
 
 Each web page runs in its own WebView2 instance, which receives key presses before
-Still does. Every page view registers a WebView2 accelerator-key hook, and the
+Fermata does. Every page view registers a WebView2 accelerator-key hook, and the
 address box checks its own key presses the same way (`forwarded_shortcut` in
 `app/src/privacy.rs`). When a combo matches a configured shortcut, the key
-press is kept from the page and Still runs the action. All other keys reach the page
+press is kept from the page and Fermata runs the action. All other keys reach the page
 unchanged.

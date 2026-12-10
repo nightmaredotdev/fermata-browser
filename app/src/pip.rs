@@ -58,7 +58,7 @@ const NO_RECT: RECT = RECT {
 
 thread_local! {
     static WINDOW: Cell<isize> = const { Cell::new(0) };
-    /// Where the window last was, in screen pixels; kept only until Still closes.
+    /// Where the window last was, in screen pixels; kept only until Fermata closes.
     static PLACE: Cell<Option<RECT>> = const { Cell::new(None) };
     /// Whether the player shows instead of the page.
     static PLAYER: Cell<bool> = const { Cell::new(false) };
@@ -103,7 +103,7 @@ pub fn open() -> Option<HWND> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: w!("StillPip"),
+            lpszClassName: w!("FermataPip"),
             ..Default::default()
         };
         // Fails harmlessly once the class is registered.
@@ -111,8 +111,8 @@ pub fn open() -> Option<HWND> {
         let place = PLACE.get().unwrap_or_else(first_place);
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            w!("StillPip"),
-            w!("Still"),
+            w!("FermataPip"),
+            w!("Fermata"),
             WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
             place.left,
             place.top,

@@ -39,7 +39,7 @@ pub struct CustomizationConfig {
     /// Search engine template; `%s` is replaced by the encoded query.
     pub search_url: String,
     /// Removed setting: the fallback is now derived (the chosen engine behind a
-    /// self-hosted one; otherwise DuckDuckGo's page without scripts or Startpage). Still
+    /// self-hosted one; otherwise DuckDuckGo's page without scripts or Startpage). Fermata
     /// accepted in older files.
     #[serde(skip_serializing)]
     pub fallback_search_url: IgnoredAny,
@@ -72,7 +72,7 @@ pub struct Webpage {
     /// Removed setting (reduced motion is always on); still accepted in older files.
     #[serde(skip_serializing)]
     pub reduce_motion: IgnoredAny,
-    /// Off: pages load without running their scripts (Still's own scripts still run).
+    /// Off: pages load without running their scripts (Fermata's own scripts still run).
     pub javascript: bool,
     /// The engine's right-click menu on pages (Back, Refresh, Copy, Open link in new
     /// window, ...). Off: right-clicking a page does nothing.
@@ -119,11 +119,11 @@ pub struct Shortcuts {
     pub picture_in_picture: String,
     /// Finds in the active page, from the address box.
     pub find: String,
-    /// Searches the pages visited since Still started, from the address box.
+    /// Searches the pages visited since Fermata started, from the address box.
     pub history: String,
     /// Mutes or unmutes the active tab.
     pub toggle_mute: String,
-    /// Shows or hides the notes, kept only until Still closes.
+    /// Shows or hides the notes, kept only until Fermata closes.
     pub notes: String,
     /// Opens a tab with its own cookie jar, like a private window.
     pub isolated_tab: String,
@@ -377,22 +377,22 @@ pub struct PrivacyDeclaration {
     #[serde(skip_serializing)]
     pub clipboard_clear_seconds: IgnoredAny,
     /// Permissions refused without asking (see `PERMISSIONS`); the rest are asked
-    /// for, and an answer lasts until Still closes.
+    /// for, and an answer lasts until Fermata closes.
     pub refused_permissions: Vec<String>,
     /// Removed setting (every download asks first); still accepted in older files.
     #[serde(skip_serializing)]
     pub ask_before_download: IgnoredAny,
-    /// Still's window is left out of screenshots, recordings and screen sharing.
+    /// Fermata's window is left out of screenshots, recordings and screen sharing.
     pub hide_from_capture: bool,
-    /// When a service Still relies on is down, another takes over: the fallback search
-    /// engine for an unreachable one, and a second encrypted DNS resolver. Off, Still
+    /// When a service Fermata relies on is down, another takes over: the fallback search
+    /// engine for an unreachable one, and a second encrypted DNS resolver. Off, Fermata
     /// only uses what is configured, and fails instead.
     pub fallbacks: bool,
-    /// Sites (such as `github.com`) whose sign-in survives closing Still: their lasting
+    /// Sites (such as `github.com`) whose sign-in survives closing Fermata: their lasting
     /// cookies are kept, encrypted for the Windows user (see `keep`).
     pub keep_signed_in: Vec<String>,
     /// Removed setting: uBlock Origin Lite is now what "Block ads, trackers &
-    /// third-party cookies" blocks ads with. Still accepted in older files.
+    /// third-party cookies" blocks ads with. Fermata accepted in older files.
     #[serde(skip_serializing)]
     ublock: IgnoredAny,
     /// Hosts (such as `neverssl.com`) allowed over plain HTTP although strict HTTPS is

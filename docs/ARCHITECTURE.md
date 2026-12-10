@@ -1,10 +1,10 @@
 # Architecture
 
-Still is a small Rust program around the Windows WebView2 engine, not a new HTML
+Fermata is a small Rust program around the Windows WebView2 engine, not a new HTML
 renderer. It talks to Win32 and WebView2 directly, with no application framework.
 
 ```text
-still-browser.exe   one process, one UI thread, one message loop
+fermata.exe   one process, one UI thread, one message loop
 ├─ window.rs        main window: native frame without a title bar, fullscreen
 ├─ toolbar.rs       native toolbar (GDI) and the address box (Windows edit control)
 ├─ browser.rs       tab model and actions
@@ -22,7 +22,7 @@ msedgewebview2.exe  browser, GPU, network, storage, crashpad, renderers;
 
 ## Threads
 
-Still has one thread, plus a short-lived one when Windows' clipboard history has to be
+Fermata has one thread, plus a short-lived one when Windows' clipboard history has to be
 read (its API only works off the window's thread). Toolbar clicks and shortcuts queue an action through the
 message loop, so an action never runs inside another handler. WebView2 reports
 finished views and page events through callbacks on the same thread. Timers (tab
@@ -45,9 +45,9 @@ engine.
 
 ## Trust boundaries
 
-Still's interface is native (`toolbar.rs`): a standard edit control for the address,
+Fermata's interface is native (`toolbar.rs`): a standard edit control for the address,
 and the tab strip, settings icon and window controls drawn with GDI. It is not web
-content, so pages have nothing of Still's to reach: no IPC endpoint, no host objects,
+content, so pages have nothing of Fermata's to reach: no IPC endpoint, no host objects,
 no web messaging, no custom URL scheme and no script injected by a framework. A view
 that cannot be hardened is closed instead of shown.
 
@@ -66,8 +66,8 @@ memory, which disappears with the process.
 
 ## Session lifecycle
 
-1. Startup removes abandoned `session-*` folders not locked by a running Still.
-2. Still creates one fresh temporary profile folder and locks it. Each engine start
+1. Startup removes abandoned `session-*` folders not locked by a running Fermata.
+2. Fermata creates one fresh temporary profile folder and locks it. Each engine start
    uses that folder, so sign-ins survive the engine stopping during a session.
 3. Closing the window closes every view and stops the engine. Once its processes
    have exited (at most five seconds), the folder is deleted.
@@ -109,28 +109,30 @@ moved between the two windows with `SetParentWindow`, so the page never reloads.
 ## Building
 
 `cargo build --release --config ../.cargo/small.toml`, run in `app`, produces
-the whole app: one portable `still-browser.exe`, in
+the whole app: one portable `fermata.exe`, in
 `app/target/x86_64-pc-windows-msvc/release`. It uses the nightly pinned in
-`rust-toolchain.toml` to compile the standard library with Still, optimized for size,
-and to make a panic end Still at once (no message formatting or backtrace code). The
+`rust-toolchain.toml` to compile the standard library with Fermata, optimized for size,
+and to make a panic end Fermata at once (no message formatting or backtrace code). The
 exe is about a quarter smaller than a plain `cargo build --release`, which still works
-and puts the exe in `app/target/release`. `build.rs` embeds the icon (`still.rc`) and a
-manifest for Common Controls 6, which the address box's placeholder text needs.
-Still is Windows-only.
+and puts the exe in `app/target/release`. `build.rs` embeds the icon (`fermata.rc`) and a
+manifest for Common Controls 6, which the address box's placeholder text needs. The
+icon is drawn in `app/icons/icon.svg`; `scripts/generate_icon.ps1` rebuilds
+`icon.ico` from it, with Microsoft Edge drawing each size.
+Fermata is Windows-only.
 
 ## Releases
 
-A release is a GitHub pre-release holding `Still-<version>-Windows-x64-portable.zip`
-(just `Still.exe`), with the notes and both SHA-256 checksums on the release page.
+A release is a GitHub pre-release holding `Fermata-<version>-Windows-x64-portable.zip`
+(just `Fermata.exe`), with the notes and both SHA-256 checksums on the release page.
 
-Still is not signed yet, so Windows shows **Unknown publisher**. Signing needs a
+Fermata is not signed yet, so Windows shows **Unknown publisher**. Signing needs a
 trusted code-signing certificate (or a cloud signing service); the key never goes in
 the repository. Sign the exe before zipping it, with a timestamp so the signature
 outlives the certificate:
 
 ```powershell
-signtool sign /fd SHA256 /tr <timestamp-url> /td SHA256 /a Still.exe
-signtool verify /pa /v Still.exe
+signtool sign /fd SHA256 /tr <timestamp-url> /td SHA256 /a Fermata.exe
+signtool verify /pa /v Fermata.exe
 ```
 
 SmartScreen may still warn about a new signed app until it builds a reputation.
