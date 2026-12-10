@@ -1,8 +1,19 @@
 name: Verify
 
-# Runs only when started from the Actions tab (Run workflow).
+# Runs on every push to main and every pull request, except when only documentation
+# changed; it can also be started from the Actions tab (Run workflow).
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', '.github/ISSUE_TEMPLATE/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE', '.github/ISSUE_TEMPLATE/**']
   workflow_dispatch:
+
+# A newer push to the same branch cancels the older run.
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
