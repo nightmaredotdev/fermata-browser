@@ -9,8 +9,10 @@ still-browser.exe   one process, one UI thread, one message loop
 ├─ toolbar.rs       native toolbar (GDI) and the address box (Windows edit control)
 ├─ browser.rs       tab model and actions
 ├─ engine.rs        starts and stops WebView2 on demand
-├─ privacy.rs       per-view hardening, request blocker hooks, temporary profile
-├─ blocker.rs       compact domain blocklist, third-party cookie rules
+├─ privacy.rs       per-view hardening, page events, temporary profile
+├─ clipboard.rs     copies kept out of clipboard history (with copy.js)
+├─ ublock.rs        uBlock Origin Lite, downloaded and checked
+├─ …                tabs' panels, split view, picture-in-picture, KeePassXC
 └─ customization.rs preferences.json
         │ COM calls and callbacks, all on the UI thread
         ▼
@@ -20,7 +22,8 @@ msedgewebview2.exe  browser, GPU, network, storage, crashpad, renderers;
 
 ## Threads
 
-Still has one thread. Toolbar clicks and shortcuts queue an action through the
+Still has one thread, plus a short-lived one when Windows' clipboard history has to be
+read (its API only works off the window's thread). Toolbar clicks and shortcuts queue an action through the
 message loop, so an action never runs inside another handler. WebView2 reports
 finished views and page events through callbacks on the same thread. Timers (tab
 sleeping, engine stop, toast messages) are window timers, not threads. There is no

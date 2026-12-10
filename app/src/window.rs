@@ -20,6 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Runs a boxed `browser::Action` (see `post_action`).
 const WM_ACTION: u32 = WM_APP + 20;
 const WM_RESTORE_FOCUS: u32 = WM_APP + 21;
+/// A page copy can go back on the clipboard (see `clipboard::put_back`).
+pub const WM_CLIPBOARD_BACK: u32 = WM_APP + 22;
 
 pub const SLEEP_TIMER: usize = 1;
 pub const ENGINE_TIMER: usize = 2;
@@ -32,6 +34,7 @@ pub const CYCLE_TIMER: usize = 8;
 pub const UBLOCK_TIMER: usize = 9;
 pub const PERMISSION_TIMER: usize = 10;
 pub const FREEZE_TIMER: usize = 11;
+pub const COPY_TIMER: usize = 12;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -441,6 +444,10 @@ unsafe extern "system" fn window_proc(
             // moves on to the page or the address box once activation is done.
             let _ = PostMessageW(Some(hwnd), WM_RESTORE_FOCUS, WPARAM(0), LPARAM(0));
         }
+        WM_CLIPBOARD_BACK => {
+            crate::clipboard::put_back();
+            return LRESULT(0);
+        }
         WM_RESTORE_FOCUS => {
             if GetFocus() == hwnd {
                 browser::restore_focus();
@@ -465,6 +472,7 @@ unsafe extern "system" fn window_proc(
                 UBLOCK_TIMER => crate::ublock::poll(),
                 PERMISSION_TIMER => crate::privacy::ask_permissions(),
                 FREEZE_TIMER => browser::freeze_timer(),
+                COPY_TIMER => crate::privacy::collect_copy(),
                 _ => {}
             }
             return LRESULT(0);
