@@ -4,7 +4,7 @@ Fermata is a lightweight, private Windows browser built to use as little RAM as 
 
 ## Launch Fermata
 
-1. Download `Fermata-1.0.0-beta.11-Windows-x64-portable.zip` from the official GitHub release.
+1. Download `Fermata-1.0.0-beta.12-Windows-x64-portable.zip` from the official GitHub release.
 2. Extract the ZIP file.
 3. Double-click `Fermata.exe`.
 
