@@ -451,16 +451,45 @@ fn stored(site: String, storage: Stored) {
     });
 }
 
+/// The sites open in a tab (awake or asleep): each tab's page, and the sites it went
+/// through on the way there since an address was last chosen in Still. A sign-in often
+/// runs through other sites (Jira through id.atlassian.com, then the company's sign-in
+/// page), which keep its state in cookies until it returns.
 fn open_sites() -> Vec<String> {
     state::with(|browser| {
         browser
             .tabs
             .iter()
-            .filter_map(|tab| Url::parse(&tab.url).ok())
-            .map(|url| crate::site::site_of(&url))
+            .flat_map(|tab| {
+                let page = Url::parse(&tab.url)
+                    .ok()
+                    .map(|url| crate::site::site_of(&url));
+                page.into_iter().chain(tab.passed.iter().cloned())
+            })
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// Most sites a tab remembers going through; the oldest is dropped past it.
+const MAX_PASSED: usize = 16;
+
+fn passed_through(tab: u64, site: String) {
+    if site.is_empty() {
+        return;
+    }
+    state::with(|browser| {
+        let Some(tab) = browser.tab(tab) else {
+            return;
+        };
+        if tab.passed.contains(&site) {
+            return;
+        }
+        if tab.passed.len() == MAX_PASSED {
+            tab.passed.remove(0);
+        }
+        tab.passed.push(site);
+    });
 }
 
 /// Clears the storage of sites no tab shows any more (see `Stored`).
@@ -1652,6 +1681,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                             args.SetCancel(true)?;
                             return Ok(());
                         }
+                        passed_through(tab, crate::site::site_of(&url));
                         if redirected.as_bool() {
                             // A hop such as a tracker's redirect: its storage is
                             // cleared once no tab shows its site.

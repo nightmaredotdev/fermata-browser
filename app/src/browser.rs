@@ -2097,6 +2097,7 @@ fn navigate(id: u64, input: &str) -> Result<(), String> {
         let view = state::with(|browser| {
             let tab = browser.tab(id)?;
             tab.url = HOME_URL.into();
+            tab.passed.clear();
             tab.title = display_title_from_url(HOME_URL);
             tab.loading = false;
             tab.shown = false;
@@ -2118,6 +2119,8 @@ fn navigate(id: u64, input: &str) -> Result<(), String> {
         tab.title = display_title_from_url(&target);
         tab.last_active = Instant::now();
         tab.loading = true;
+        // A new address chosen in Still: what the old page went through is forgotten.
+        tab.passed.clear();
         Some((tab.live_view(), tab.has_view()))
     })
     .flatten()
