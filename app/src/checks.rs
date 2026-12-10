@@ -1,4 +1,4 @@
-//! Checks on Still's own source for protections that are easy to lose in a refactor
+//! Checks on Fermata's own source for protections that are easy to lose in a refactor
 //! and that no behaviour test would notice.
 
 const MAIN: &str = include_str!("main.rs");
@@ -44,7 +44,7 @@ fn all_sources() -> [(&'static str, &'static str); 18] {
 }
 
 #[test]
-fn pages_get_no_bridge_into_still() {
+fn pages_get_no_bridge_into_fermata() {
     // Split so this file does not match itself.
     let forbidden = [
         ["AddHostObject", "ToScript"].concat(),
@@ -95,7 +95,7 @@ fn the_engine_keeps_crash_dumps_and_debugging_off() {
 }
 
 #[test]
-fn closing_the_last_tab_closes_still_but_a_page_cannot() {
+fn closing_the_last_tab_closes_fermata_but_a_page_cannot() {
     // Only a close by the user (`remember`) reaches the window close.
     assert!(BROWSER.contains("browser.tabs.len() <= 1"));
     let compact: String = BROWSER.split_whitespace().collect();

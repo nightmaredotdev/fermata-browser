@@ -1,7 +1,7 @@
 //! Engine settings that WebView2 has no API for, written into the session profile.
 //!
 //! Before every engine start, Chromium's own settings files in the session folder get
-//! Still's privacy settings: third-party cookies blocked (with blocking on), no
+//! Fermata's privacy settings: third-party cookies blocked (with blocking on), no
 //! link-click pings, no preloading of pages that were not opened, and encrypted DNS.
 //! The engine reads them when it starts, so a changed setting applies at the next start.
 //!
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn the_session_profile_gets_the_privacy_settings() {
         let session =
-            std::env::temp_dir().join(format!("still-profile-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("fermata-profile-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&session);
         let config = CustomizationConfig::default();
         prepare(&config, &session, &session);

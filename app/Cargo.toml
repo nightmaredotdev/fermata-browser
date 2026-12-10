@@ -1,8 +1,8 @@
 [package]
-name = "still-browser"
+name = "fermata"
 version = "1.0.0-beta.11"
 description = "A private-by-default, low-RAM browser for Windows"
-authors = ["Still contributors"]
+authors = ["Fermata contributors"]
 edition = "2021"
 license = "MIT"
 
@@ -22,7 +22,7 @@ crypto_box = { version = "0.9", default-features = false, features = ["salsa20",
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
-# Domain names: Still turns typed international ones into punycode itself (see
+# Domain names: Fermata turns typed international ones into punycode itself (see
 # `browser::ascii_host`), so the URL parser gets the ASCII-only IDNA back end, without
 # about 120 KB of Unicode tables.
 idna = { version = "1", default-features = false, features = ["alloc"] }

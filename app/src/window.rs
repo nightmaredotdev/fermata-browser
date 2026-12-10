@@ -106,15 +106,15 @@ pub fn create() -> Result<HWND, String> {
             hIcon: icon,
             hIconSm: icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: w!("StillWindow"),
+            lpszClassName: w!("FermataWindow"),
             ..Default::default()
         };
         RegisterClassExW(&class);
         let dpi = GetDpiForSystem();
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
-            w!("StillWindow"),
-            w!("Still"),
+            w!("FermataWindow"),
+            w!("Fermata"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -159,7 +159,7 @@ pub fn bring_to_front() {
     }
 }
 
-/// Marks a link sent by another start of Still (see `main`).
+/// Marks a link sent by another start of Fermata (see `main`).
 pub const OPEN_LINK: usize = 0x5354_4C4C;
 
 /// A web address sent with `WM_COPYDATA`, if that is what the message carries.
@@ -336,7 +336,7 @@ unsafe extern "system" fn window_proc(
             }
             return LRESULT(0);
         }
-        // The mouse's back (1) and forward (2) buttons over Still's own parts (the toolbar
+        // The mouse's back (1) and forward (2) buttons over Fermata's own parts (the toolbar
         // passes them up); in a page the engine answers them.
         WM_APPCOMMAND => {
             let command = ((lparam.0 as usize >> 16) & 0x0fff) as u32;

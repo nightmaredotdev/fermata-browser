@@ -1,12 +1,12 @@
 # RAM behavior
 
-Low memory use is Still's main design constraint. It cannot shrink the Windows
+Low memory use is Fermata's main design constraint. It cannot shrink the Windows
 WebView2 engine, but it runs the engine only while a page is shown and keeps as few
 page views alive as possible.
 
 ## Measured (2026-12-05)
 
-Windows 10, Ryzen 7 3800X, WebView2 158, 1100×720 window. Private memory of Still
+Windows 10, Ryzen 7 3800X, WebView2 158, 1100×720 window. Private memory of Fermata
 and every process it started, three runs each.
 
 | Situation | Before (Tauri, 1.0.0-beta.2) | Now |
@@ -14,8 +14,8 @@ and every process it started, three runs each.
 | Empty tab, idle | 142 MB, 7 processes | **2.1 MB, 1 process**, no CPU |
 | Wikipedia article | 250 MB | 206 MB |
 | YouTube 1080p fullscreen | 756 MB | 750 MB |
-| `still-browser.exe` | 2.46 MB + 0.94 MB installer | 0.55 MB, portable |
-| Threads in Still's own process | 27 | 4 idle |
+| `fermata.exe` | 2.46 MB + 0.94 MB installer | 0.55 MB, portable |
+| Threads in Fermata's own process | 27 | 4 idle |
 
 With software rendering on, a page uses roughly 47–173 MB less, at five to eight
 times the CPU while scrolling or playing video.
@@ -52,7 +52,7 @@ runs each unless noted.
   hands a frozen page's memory back to Windows: about 950 MB less RAM in use for those
   five tabs. A frozen page shown again is current at once.
 - Dropping a hidden YouTube page to 144p freed only about 18 MB and none of the GPU
-  process, so Still does not do it.
+  process, so Fermata does not do it.
 
 ## Defaults
 
@@ -66,7 +66,7 @@ runs each unless noted.
 - Freeze (suspend) a hidden live page ten seconds after it was hidden or finished
   loading, unless it has played sound, is loading, or is in the picture-in-picture
   window or the link preview. Its scripts and timers stop until it is shown.
-- While the window is minimized and nothing plays, the engine and Still run in
+- While the window is minimized and nothing plays, the engine and Fermata run in
   Windows' efficiency mode (EcoQoS): slower, more efficient cores and clock speeds.
   Windows applies it on Windows 11 and on laptops; on a Windows 10 desktop it does
   nothing.
@@ -101,10 +101,10 @@ runs each unless noted.
 
 1. Build a measurement build:
    `cargo build --release --features measure --manifest-path app/Cargo.toml`.
-2. Launch `app/target/release/still-browser.exe` and open the page to measure
+2. Launch `app/target/release/fermata.exe` and open the page to measure
    (or leave the empty tab).
 3. Wait at least eight seconds.
-4. Run `powershell -ExecutionPolicy Bypass -File scripts\measure.ps1`. It sums Still
+4. Run `powershell -ExecutionPolicy Bypass -File scripts\measure.ps1`. It sums Fermata
    and every process it started.
 
 Private committed memory is the most useful process-total figure. Summing each

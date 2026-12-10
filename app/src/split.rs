@@ -730,13 +730,13 @@ fn preview_window() -> Option<HWND> {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(preview_proc),
             hInstance: instance.into(),
-            lpszClassName: w!("StillDropPreview"),
+            lpszClassName: w!("FermataDropPreview"),
             ..Default::default()
         };
         RegisterClassExW(&class);
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            w!("StillDropPreview"),
+            w!("FermataDropPreview"),
             w!(""),
             WS_POPUP,
             0,

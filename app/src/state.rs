@@ -1,4 +1,4 @@
-//! Browser state. Still runs on one thread, so the state lives in a thread-local cell.
+//! Browser state. Fermata runs on one thread, so the state lives in a thread-local cell.
 //! Borrows must stay short and never span a Win32 or WebView2 call, since those can
 //! deliver messages that read the state again.
 
@@ -57,7 +57,7 @@ pub struct Tab {
     pub unseen: bool,
     /// Hidden and suspended by the engine (scripts and timers stopped) until shown.
     pub frozen: bool,
-    /// Sites the tab's page went through since an address was last chosen in Still
+    /// Sites the tab's page went through since an address was last chosen in Fermata
     /// (redirects, sign-in pages on another site): they count as open, so forgetting
     /// closed sites does not end a sign-in halfway (see `privacy::open_sites`).
     pub passed: Vec<String>,
@@ -156,8 +156,8 @@ pub struct Browser {
     pub shortcut_keys: Vec<(&'static str, (u32, u8))>,
     /// Addresses of recently closed tabs, newest last, kept only in memory.
     pub closed: Vec<String>,
-    /// Pages visited since Still started (address, title), newest last, each address
-    /// once. Kept only in memory, so closing Still forgets them.
+    /// Pages visited since Fermata started (address, title), newest last, each address
+    /// once. Kept only in memory, so closing Fermata forgets them.
     pub history: Vec<(String, String)>,
     /// The tab showing a fullscreen element.
     pub fullscreen: Option<u64>,

@@ -1,6 +1,6 @@
 (() => {
   // Remembers which media actions the page handles (previous and next track, seeking),
-  // so the picture-in-picture player can offer them and call them. Still asks through an
+  // so the picture-in-picture player can offer them and call them. Fermata asks through an
   // event whose name is chosen anew every session, so pages never see the request.
   const session = navigator.mediaSession;
   if (!session || window !== window.top) return;

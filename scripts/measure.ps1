@@ -1,12 +1,12 @@
-# Sums Still and every WebView2 process it started. Usage:
+# Sums Fermata and every WebView2 process it started. Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\measure.ps1          (once)
 #   powershell -ExecutionPolicy Bypass -File scripts\measure.ps1 -Watch   (every 2 s)
 param([switch]$Watch)
 
-function Measure-Still {
+function Measure-Fermata {
     $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CommandLine, CreationDate
-    $root = $all | Where-Object Name -eq 'still-browser.exe' | Select-Object -First 1
-    if (-not $root) { Write-Host 'Still is not running.'; return }
+    $root = $all | Where-Object Name -eq 'fermata.exe' | Select-Object -First 1
+    if (-not $root) { Write-Host 'Fermata is not running.'; return }
     $ids = [System.Collections.Generic.HashSet[uint32]]::new()
     [void]$ids.Add($root.ProcessId)
     $born = @{}; foreach ($p in $all) { $born[$p.ProcessId] = $p.CreationDate }
@@ -22,7 +22,7 @@ function Measure-Still {
         $proc = Get-Process -Id $id -ErrorAction SilentlyContinue
         if (-not $proc) { continue }
         $cmd = ($all | Where-Object ProcessId -eq $id).CommandLine
-        $kind = if ($proc.Name -eq 'still-browser') { 'Still' }
+        $kind = if ($proc.Name -eq 'fermata') { 'Fermata' }
                 elseif ($cmd -match '--utility-sub-type=(\w+)\.mojom\.(\w+)') { "utility: $($Matches[2])" }
                 elseif ($cmd -match '--type=([\w-]+)') { $Matches[1] } else { 'webview2 manager' }
         [pscustomobject]@{
@@ -38,4 +38,4 @@ function Measure-Still {
     Write-Host 'Private MB is the honest total; working sets double-count shared pages.'
 }
 
-if ($Watch) { while ($true) { Clear-Host; Measure-Still; Start-Sleep 2 } } else { Measure-Still }
+if ($Watch) { while ($true) { Clear-Host; Measure-Fermata; Start-Sleep 2 } } else { Measure-Fermata }

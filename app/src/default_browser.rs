@@ -1,7 +1,7 @@
-//! Still as the default browser. Windows lets an app only offer itself: Still writes
+//! Fermata as the default browser. Windows lets an app only offer itself: Fermata writes
 //! the entries a browser needs under `HKEY_CURRENT_USER` (no administrator rights) and
-//! opens Windows' default-apps page on Still, where the user picks it for web links.
-//! The entries point at this copy of `Still.exe`, which takes the link as its first
+//! opens Windows' default-apps page on Fermata, where the user picks it for web links.
+//! The entries point at this copy of `Fermata.exe`, which takes the link as its first
 //! argument (see `main`). Nothing is written until this is chosen from the menu, and
 //! "Remove from Windows" deletes every entry again.
 
@@ -14,10 +14,14 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-const NAME: &str = "Still";
+const NAME: &str = "Fermata";
 /// What a web link opens with.
-const PROG_ID: &str = r"Software\Classes\StillURL";
-const CLIENT: &str = r"Software\Clients\StartMenuInternet\Still";
+const PROG_ID: &str = r"Software\Classes\FermataURL";
+const CLIENT: &str = r"Software\Clients\StartMenuInternet\Fermata";
+/// The entries of Fermata's old name, Still.
+const OLD_NAME: &str = "Still";
+const OLD_PROG_ID: &str = r"Software\Classes\StillURL";
+const OLD_CLIENT: &str = r"Software\Clients\StartMenuInternet\Still";
 const REGISTERED: &str = r"Software\RegisteredApplications";
 
 fn exe() -> Option<String> {
@@ -73,19 +77,47 @@ fn get(key: &str) -> Option<String> {
     String::from_utf16(&buffer[..length]).ok()
 }
 
-/// Whether Windows knows this copy of Still as a browser.
+/// Whether Windows knows this copy of Fermata as a browser.
 pub fn is_registered() -> bool {
     exe().is_some_and(|exe| {
         get(&format!(r"{PROG_ID}\shell\open\command")) == Some(link_command(&exe))
     })
 }
 
-/// Offers Still to Windows as a browser, then opens the page where it is picked.
+/// Offers Fermata to Windows as a browser, then opens the page where it is picked.
 pub fn register() -> Result<(), String> {
-    let exe = exe().ok_or("Could not find Still's own file.")?;
+    write_entries()?;
+    changed();
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("ms-settings:defaultapps?registeredAppUser=Fermata"),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+    Ok(())
+}
+
+/// Fermata was called Still: if Still was offered to Windows as a browser, Fermata is
+/// offered in its place (Windows then asks again which browser opens links, if it was
+/// Still).
+pub fn rename_entries() {
+    if get(OLD_CLIENT).is_none() {
+        return;
+    }
+    delete_entries(OLD_NAME, OLD_CLIENT, OLD_PROG_ID);
+    let _ = write_entries();
+    changed();
+}
+
+fn write_entries() -> Result<(), String> {
+    let exe = exe().ok_or("Could not find Fermata's own file.")?;
     let icon = format!("\"{exe}\",0");
     let capabilities = format!(r"{CLIENT}\Capabilities");
-    set(PROG_ID, None, "Still web page")?;
+    set(PROG_ID, None, "Fermata web page")?;
     set(&format!(r"{PROG_ID}\DefaultIcon"), None, &icon)?;
     set(
         &format!(r"{PROG_ID}\shell\open\command"),
@@ -110,36 +142,28 @@ pub fn register() -> Result<(), String> {
         set(
             &format!(r"{capabilities}\URLAssociations"),
             Some(scheme),
-            "StillURL",
+            "FermataURL",
         )?;
     }
-    set(REGISTERED, Some(NAME), &capabilities)?;
-    changed();
-    unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            w!("ms-settings:defaultapps?registeredAppUser=Still"),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        );
-    }
-    Ok(())
+    set(REGISTERED, Some(NAME), &capabilities)
 }
 
 /// Deletes every entry `register` wrote.
 pub fn unregister() {
+    delete_entries(NAME, CLIENT, PROG_ID);
+    changed();
+}
+
+fn delete_entries(name: &str, client: &str, prog_id: &str) {
     unsafe {
         let _ = RegDeleteKeyValueW(
             HKEY_CURRENT_USER,
             &HSTRING::from(REGISTERED),
-            &HSTRING::from(NAME),
+            &HSTRING::from(name),
         );
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(CLIENT));
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(PROG_ID));
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(client));
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(prog_id));
     }
-    changed();
 }
 
 /// Tells Windows the link associations changed.

@@ -1,5 +1,5 @@
 //! Notes: a small text panel over the page for jotting things down while browsing. The
-//! text lives only in the edit control, so it lasts until Still closes and is never
+//! text lives only in the edit control, so it lasts until Fermata closes and is never
 //! written to disk. `Escape` or the notes shortcut hides it; the text stays.
 
 use crate::{browser, toolbar, window};
@@ -113,13 +113,13 @@ fn create() -> Option<HWND> {
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: w!("StillNotes"),
+            lpszClassName: w!("FermataNotes"),
             ..Default::default()
         };
         RegisterClassExW(&class);
         let notes = CreateWindowExW(
             WS_EX_TOOLWINDOW,
-            w!("StillNotes"),
+            w!("FermataNotes"),
             w!("Notes"),
             WS_POPUP | WS_CLIPCHILDREN,
             0,

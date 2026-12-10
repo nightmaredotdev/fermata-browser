@@ -38,7 +38,7 @@ enum Phase {
 struct Engine {
     phase: Phase,
     waiting: Vec<EnvironmentCallback>,
-    /// Called once the engine is fully stopped, when Still is closing.
+    /// Called once the engine is fully stopped, when Fermata is closing.
     on_stopped: Option<Box<dyn FnOnce()>>,
 }
 

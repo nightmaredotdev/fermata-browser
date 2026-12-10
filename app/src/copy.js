@@ -1,29 +1,29 @@
-// Runs in Still's own isolated world ("still-copy"), which pages cannot see or reach.
-// A copy made with Ctrl+C (or Ctrl+Insert), or with Still's "Copy" menu item, is
-// cancelled before the engine writes it, and kept here: Still collects it right after
+// Runs in Fermata's own isolated world ("fermata-copy"), which pages cannot see or reach.
+// A copy made with Ctrl+C (or Ctrl+Insert), or with Fermata's "Copy" menu item, is
+// cancelled before the engine writes it, and kept here: Fermata collects it right after
 // and writes it to the clipboard itself, marked to stay out of Windows' clipboard
 // history and cloud sync (see clipboard.rs). Other copies (a page's own copy button,
-// a cut, a password field) the engine writes, and Still takes them over.
-var stillCopy = null;
-// When a copy key was pressed (or Still's menu item chosen); a copy within a second of
-// it is Still's to collect.
-var stillArmed = 0;
+// a cut, a password field) the engine writes, and Fermata takes them over.
+var fermataCopy = null;
+// When a copy key was pressed (or Fermata's menu item chosen); a copy within a second of
+// it is Fermata's to collect.
+var fermataArmed = 0;
 addEventListener(
   'keydown',
   (event) => {
     const key = event.key.toLowerCase();
     if (event.ctrlKey && !event.altKey && (key === 'c' || key === 'insert')) {
-      stillArmed = Date.now();
+      fermataArmed = Date.now();
     }
   },
   true,
 );
 addEventListener('copy', (event) => {
   const data = event.clipboardData;
-  if (!data || Date.now() - stillArmed > 1000) {
+  if (!data || Date.now() - fermataArmed > 1000) {
     return;
   }
-  stillArmed = 0;
+  fermataArmed = 0;
   let text = '';
   let html = '';
   if (event.defaultPrevented) {
@@ -59,5 +59,5 @@ addEventListener('copy', (event) => {
   }
   event.preventDefault();
   data.clearData();
-  stillCopy = JSON.stringify({ text, html });
+  fermataCopy = JSON.stringify({ text, html });
 });

@@ -1,15 +1,15 @@
 //! uBlock Origin Lite, the content blocker by uBlock Origin's author, made for
 //! current Chromium (full uBlock Origin needs Manifest V2, which Chromium no longer
-//! runs). With "Block ads with uBlock Origin Lite" on, Still downloads the version
+//! runs). With "Block ads with uBlock Origin Lite" on, Fermata downloads the version
 //! below from its official GitHub release, once, checks it against the release's
-//! SHA-256, and unpacks it into `%APPDATA%\org.stillbrowser.app\ublock`. Its rules run
+//! SHA-256, and unpacks it into `%APPDATA%\Fermata\ublock`. Its rules run
 //! inside the engine, so it costs little memory (about 30 MB once idle). The main
 //! profile loads it before its first page; isolated tabs are InPrivate, where the
-//! engine runs no extensions, so only Still's own list blocks there. Newer versions
-//! come with Still releases, so nothing unchecked is ever loaded.
+//! engine runs no extensions, so only Fermata's own list blocks there. Newer versions
+//! come with Fermata releases, so nothing unchecked is ever loaded.
 //!
 //! The download and unpacking use Windows' own `curl.exe` and `tar.exe`, started
-//! hidden and checked on a timer, so Still's window never waits on them.
+//! hidden and checked on a timer, so Fermata's window never waits on them.
 
 use crate::{browser, state, toolbar, window};
 use std::cell::RefCell;
@@ -202,7 +202,7 @@ fn profile_name(core: &ICoreWebView2) -> Option<(ICoreWebView2Profile7, String)>
         profile.ProfileName(&mut name).ok()?;
         let text = name.to_string().unwrap_or_default();
         windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
-        // Isolated tabs are InPrivate, where the engine runs no extensions; Still's
+        // Isolated tabs are InPrivate, where the engine runs no extensions; Fermata's
         // own list still blocks there.
         let mut private = windows::core::BOOL::default();
         profile.IsInPrivateModeEnabled(&mut private).ok()?;
@@ -241,7 +241,7 @@ pub fn before_first_page(core: &ICoreWebView2, then: impl FnOnce() + 'static) {
     }));
     let path = HSTRING::from(folder().as_os_str());
     if let Err(error) = unsafe { profile.AddBrowserExtension(&path, &handler) } {
-        eprintln!("Still could not load uBlock Origin Lite: {error}");
+        eprintln!("Fermata could not load uBlock Origin Lite: {error}");
         run(&then);
     }
 }
