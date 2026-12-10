@@ -332,6 +332,6 @@ If a shortcut stops working, delete
 Each web page runs in its own WebView2 instance, which receives key presses before
 Still does. Every page view registers a WebView2 accelerator-key hook, and the
 address box checks its own key presses the same way (`forwarded_shortcut` in
-`src-tauri/src/privacy.rs`). When a combo matches a configured shortcut, the key
+`app/src/privacy.rs`). When a combo matches a configured shortcut, the key
 press is kept from the page and Still runs the action. All other keys reach the page
 unchanged.

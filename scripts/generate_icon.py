@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ICONS = ROOT / "src-tauri" / "icons"
+ICONS = ROOT / "app" / "icons"
 SIZE = 512
 
 

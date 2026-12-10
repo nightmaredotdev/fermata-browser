@@ -30,8 +30,9 @@ enum Phase {
     Starting,
     Ready(ICoreWebView2Environment),
     /// No views are left; the environment is only held until its browser process exits.
-    #[allow(dead_code)]
-    Stopping(ICoreWebView2Environment),
+    Stopping {
+        _held: ICoreWebView2Environment,
+    },
 }
 
 struct Engine {
@@ -89,7 +90,7 @@ pub fn environment(callback: EnvironmentCallback) {
                 engine.phase = Phase::Starting;
                 (None, true)
             }
-            Phase::Starting | Phase::Stopping(_) => (None, false),
+            Phase::Starting | Phase::Stopping { .. } => (None, false),
         }
     });
     match ready {
@@ -128,7 +129,9 @@ pub fn stop_now() {
         let mut engine = engine.borrow_mut();
         // A starting engine is stopped once it is up (see `started`).
         if let Phase::Ready(environment) = &engine.phase {
-            engine.phase = Phase::Stopping(environment.clone());
+            engine.phase = Phase::Stopping {
+                _held: environment.clone(),
+            };
         }
     });
 }
@@ -206,7 +209,9 @@ fn started(result: windows::core::Result<ICoreWebView2Environment>) {
         let mut engine = engine.borrow_mut();
         let stop = engine.on_stopped.is_some();
         engine.phase = match &result {
-            Ok(environment) if stop => Phase::Stopping(environment.clone()),
+            Ok(environment) if stop => Phase::Stopping {
+                _held: environment.clone(),
+            },
             Ok(environment) => Phase::Ready(environment.clone()),
             Err(_) => Phase::Off,
         };

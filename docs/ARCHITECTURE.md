@@ -105,12 +105,30 @@ moved between the two windows with `SetParentWindow`, so the page never reloads.
 
 ## Building
 
-`cargo build --release --config ../.cargo/small.toml`, run in `src-tauri`, produces
+`cargo build --release --config ../.cargo/small.toml`, run in `app`, produces
 the whole app: one portable `still-browser.exe`, in
-`src-tauri/target/x86_64-pc-windows-msvc/release`. It uses the nightly pinned in
+`app/target/x86_64-pc-windows-msvc/release`. It uses the nightly pinned in
 `rust-toolchain.toml` to compile the standard library with Still, optimized for size,
 and to make a panic end Still at once (no message formatting or backtrace code). The
 exe is about a quarter smaller than a plain `cargo build --release`, which still works
-and puts the exe in `src-tauri/target/release`. `build.rs` embeds the icon (`still.rc`) and a
+and puts the exe in `app/target/release`. `build.rs` embeds the icon (`still.rc`) and a
 manifest for Common Controls 6, which the address box's placeholder text needs.
 Still is Windows-only.
+
+## Releases
+
+A release is a GitHub pre-release holding `Still-<version>-Windows-x64-portable.zip`
+(just `Still.exe`), with the notes and both SHA-256 checksums on the release page.
+
+Still is not signed yet, so Windows shows **Unknown publisher**. Signing needs a
+trusted code-signing certificate (or a cloud signing service); the key never goes in
+the repository. Sign the exe before zipping it, with a timestamp so the signature
+outlives the certificate:
+
+```powershell
+signtool sign /fd SHA256 /tr <timestamp-url> /td SHA256 /a Still.exe
+signtool verify /pa /v Still.exe
+```
+
+SmartScreen may still warn about a new signed app until it builds a reputation.
+Never tell users to turn SmartScreen off.

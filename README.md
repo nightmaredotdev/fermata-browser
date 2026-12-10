@@ -10,7 +10,7 @@ Still is a lightweight, private Windows browser built to use as little RAM as po
 
 Still supports Windows 10 and Windows 11. It is a single portable exe that installs nothing. Microsoft WebView2 is normally already installed with Windows; if it is missing, Still says so when you open a page.
 
-Still is currently unsigned beta software. Windows may show **Unknown publisher**; this does not mean it detected malware. Only use downloads from this repository and compare their SHA-256 checksum with the release notes. A trusted signature is planned for a future release.
+Still is currently unsigned beta software. Windows may show **Unknown publisher**; this does not mean it detected malware. Only use downloads from this repository and compare their SHA-256 checksum with the one on the release page. A trusted signature is planned for a future release.
 
 ## Customize Still
 
@@ -24,4 +24,4 @@ Double-click empty top-bar space (or press `Ctrl+T`) for a new tab and middle-cl
 
 For the lowest memory use, keep one live tab. An empty tab runs no web engine at all, and sleep timing, background pausing, and no page preloading are already fixed. Software rendering in the settings menu trades CPU for less memory.
 
-Found a bug? Open a GitHub Issue, or send a friend request to **srt_alban** on Discord.
+Found a bug? Open a GitHub Issue.
