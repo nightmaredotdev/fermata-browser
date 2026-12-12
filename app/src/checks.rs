@@ -97,8 +97,9 @@ fn age_gates_are_answered_only_when_asked() {
     );
     // Every answer is behind the setting (see consent.js).
     let consent = include_str!("consent.js");
+    // Set when the page loads and again when a site changes pages without loading.
     assert!(consent.contains("let ageDone = !answerAges;"));
-    assert!(consent.contains("ageDone = !answerAges;\n"));
+    assert_eq!(consent.matches("ageDone = !answerAges;").count(), 2);
     assert!(!consent.contains("ageDone = false"));
 }
 
