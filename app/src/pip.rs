@@ -1,7 +1,8 @@
 //! Picture-in-picture for a whole page: one tab shown in a small window that stays above
 //! other windows while the main window shows other tabs. The window has no buttons:
 //! its top strip moves it, its edges resize it, double-clicking the strip brings the
-//! page back as a normal tab, and middle-clicking the strip closes the tab.
+//! page back as a normal tab, and middle-clicking the strip puts it back without
+//! showing it.
 //!
 //! A page with sound, in a window made short, gives way to a small player: the title
 //! (in the strip), artist and site as the page gives them to the system's media
@@ -516,7 +517,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_NCMBUTTONUP if wparam.0 == HTCAPTION as usize => {
             if let Some(id) = browser::pip_tab() {
-                browser::run(Action::Close(id));
+                browser::return_from_pip(id);
             }
             return LRESULT(0);
         }
@@ -598,10 +599,10 @@ unsafe extern "system" fn window_proc(
             let _ = EndPaint(hwnd, &paint);
             return LRESULT(0);
         }
-        // Alt+F4 brings the page back rather than closing the tab.
+        // Alt+F4 closes the tab, as closing a window does (Ctrl+Shift+T reopens it).
         WM_CLOSE => {
             if let Some(id) = browser::pip_tab() {
-                browser::run(Action::Activate(id));
+                browser::run(Action::Close(id));
             }
             return LRESULT(0);
         }

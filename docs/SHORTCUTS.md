@@ -172,16 +172,18 @@ while the main window shows other tabs: a chat, music or a stream you keep in vi
 - **Dragging a tab out of the window** does the same as `Ctrl+Alt+P`: the window
   appears as soon as the pointer leaves the main window and follows it until the
   button is let go. Bringing it back over the main window before letting go hides
-  the window again and the tab drags like any other: let go on the tab strip and it
-  returns there, in that place; on the pages, it splits as any dropped tab (the
+  the window again: over the tab strip it is a tab again at once, in the background,
+  and drags like any other, so its place shows as it moves (out of the window again,
+  it goes back to picture-in-picture); on the pages, it splits as any dropped tab (the
   preview shows where). Let go anywhere else and it stays in picture-in-picture.
 - The window has no buttons. Its top strip shows the tab like the active tab in the
   toolbar (dot, hollow while loading, and title) and moves the window; its edges
   resize it.
   It opens at the bottom-right of the screen and keeps its place and size until
   Fermata closes.
-- **Double-click the strip** to bring the page back into the tab strip. **Middle-click the strip**, or press `Ctrl+W` inside the page, to close the
-  tab. `Alt+F4` on the window brings the page back rather than closing it.
+- **Double-click the strip** to bring the page back into the tab strip and show it;
+  **middle-click the strip** to put it back without showing it. `Alt+F4` on the
+  window, or `Ctrl+W` inside the page, closes the tab (`Ctrl+Shift+T` reopens it).
 - The page stays live and is never put to sleep, and it does not count towards
   **Tabs kept in RAM**.
 - With **Hide from screenshots and screen sharing** on, the window is hidden from

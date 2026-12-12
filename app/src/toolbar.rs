@@ -1847,6 +1847,18 @@ mod native {
                 crate::split::show_preview(None);
                 return;
             }
+            // Back over the strip, it is a tab again (in the background) and drags as
+            // one: its place shows as it moves, and out of the window it goes back.
+            let on_strip = with(|ui| {
+                let mut client = point;
+                let _ = ScreenToClient(ui.hwnd, &mut client);
+                client.y >= 0 && client.y < px(ui.dpi, HEIGHT)
+            })
+            .unwrap_or(false);
+            if on_strip {
+                browser::return_from_pip(id);
+                with(|ui| ui.torn = false);
+            }
         }
         if !back {
             // Out of the window: the tab goes to picture-in-picture at once, and the
@@ -1985,9 +1997,10 @@ mod native {
             let _ = ReleaseCapture();
         }
         if let (Some((id, _, true)), true) = (drag, torn) {
-            // Torn off into picture-in-picture, then dragged back: dropped on the strip,
-            // it returns as a tab where it was dropped (the strip already moved it); on
-            // the pages, it splits as any dragged tab. Anywhere else it stays.
+            // Torn off into picture-in-picture, then dragged back: dropped on the strip
+            // (passing over it already makes it a tab again), it returns where it was
+            // dropped, in the background; on the pages, it splits as any dragged tab.
+            // Anywhere else it stays.
             let mut point = POINT::default();
             let mut window = RECT::default();
             let _ = GetCursorPos(&mut point);
@@ -2012,7 +2025,7 @@ mod native {
                         _ => None,
                     })
                     .flatten();
-                    browser::run(Action::Pip(Some(id)));
+                    browser::return_from_pip(id);
                     if let Some(under) = under.filter(|under| *under != id) {
                         browser::move_tab(id, under);
                     }
