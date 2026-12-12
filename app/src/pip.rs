@@ -49,6 +49,10 @@ const FLASH_FOR_MS: u32 = 1200;
 /// While the player shows, what plays is read again this often.
 const POLL_TIMER: usize = 2;
 const POLL_MS: u32 = 1000;
+/// The window goes over another one coming to the front at once, and again this long
+/// after: games often make their window "always on top" only once it shows.
+const RAISE_TIMER: usize = 3;
+const RAISE_AGAIN_MS: u32 = 1000;
 
 const NO_RECT: RECT = RECT {
     left: 0,
@@ -59,6 +63,8 @@ const NO_RECT: RECT = RECT {
 
 thread_local! {
     static WINDOW: Cell<isize> = const { Cell::new(0) };
+    /// The notice of windows coming to the front, while the window is open.
+    static FRONT_HOOK: Cell<isize> = const { Cell::new(0) };
     /// Where the window last was, in screen pixels; kept only until Fermata closes.
     static PLACE: Cell<Option<RECT>> = const { Cell::new(None) };
     /// Whether the player shows instead of the page.
@@ -128,7 +134,53 @@ pub fn open() -> Option<HWND> {
         WINDOW.set(hwnd.0 as isize);
         match_capture();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        // Always on top is not enough over a full-screen game that is too: among such
+        // windows the last one activated is in front. (Nothing shows over a game in
+        // exclusive full screen.)
+        let hook = windows::Win32::UI::Accessibility::SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(front_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        FRONT_HOOK.set(hook.0 as isize);
         Some(hwnd)
+    }
+}
+
+/// Another window came to the front: the window goes over it (see `RAISE_TIMER`).
+unsafe extern "system" fn front_changed(
+    _: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _: u32,
+    front: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    let Some(hwnd) = hwnd() else {
+        return;
+    };
+    if front != hwnd {
+        raise(hwnd);
+        SetTimer(Some(hwnd), RAISE_TIMER, RAISE_AGAIN_MS, None);
+    }
+}
+
+fn raise(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
     }
 }
 
@@ -139,6 +191,14 @@ pub fn close() {
     };
     remember_place(hwnd);
     WINDOW.set(0);
+    let hook = FRONT_HOOK.replace(0);
+    if hook != 0 {
+        unsafe {
+            let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(
+                windows::Win32::UI::Accessibility::HWINEVENTHOOK(hook as _),
+            );
+        }
+    }
     PLAYER.set(false);
     VOLUME.set(None);
     FLASH.set(false);
@@ -421,6 +481,11 @@ unsafe extern "system" fn window_proc(
         }
         WM_TIMER if wparam.0 == POLL_TIMER => {
             browser::read_now_playing(false);
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == RAISE_TIMER => {
+            let _ = KillTimer(Some(hwnd), RAISE_TIMER);
+            raise(hwnd);
             return LRESULT(0);
         }
         WM_TIMER if wparam.0 == FLASH_TIMER => {
