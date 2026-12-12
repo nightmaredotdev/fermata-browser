@@ -47,45 +47,21 @@ itself, since both would be down together.
 To never send a query anywhere else, turn off "Fall back when a service is down" in
 the settings menu: an unreachable engine then shows an error page.
 
-### Running SearXNG (WSL + Docker Engine)
+### Running SearXNG
 
-The development setup lives in `~/searxng` inside WSL (Ubuntu): a
-`docker-compose.yml` running the official `searxng/searxng` image, bound to
-`127.0.0.1:8080` only, with all capabilities dropped and logs capped at 1 MB, and
-`config/settings.yml`. WSL forwards the port, so Fermata on Windows reaches it at
-`localhost:8080`. Docker starts with WSL (systemd) and the container restarts with
-Docker.
+[SearXNG](https://docs.searxng.org/) is a self-hosted engine that asks other search
+engines for you, so none of them sees your searches tied to you. Run the official
+`searxng/searxng` image (Docker, or WSL with Docker on Windows) and publish it on
+`127.0.0.1:8080` only, so it is reachable from this PC and nothing else. Fermata then
+finds it at the default `selfHostedSearchUrl`.
 
-`settings.yml` loads only four engines, so each search reaches at most two
-companies and nothing else is kept in memory:
+In its `settings.yml`, for privacy:
 
-- Web: Mojeek (its own independent index) and DuckDuckGo.
-- Images: Mojeek and DuckDuckGo. Only the web and images tabs exist.
-- Not used: Google (the upstream default sends every query to Google Custom
-  Search), Bing, Brave (cloaks its result links, so they come out broken), Qwant
-  (blocks the connection), Startpage (proof-of-work captcha), Yep (API gone) and
-  Swisscows (times out).
-
-Also: autocomplete off (the default sends every keystroke typed on the results
-page to DuckDuckGo), no favicon lookups, image proxy on, rate limiter off (no
-Valkey/Redis container), a small outgoing connection pool, only the calculator,
-unit converter and tracker-URL remover plugins, and the query in the page title so
-Fermata's tab shows it. Test a single engine with its bang: `!mjk`, `!ddg`,
-`!mjkimg`, `!ddi`. DuckDuckGo shows a CAPTCHA after bursts of searches; SearXNG pauses it
-and the other engine keeps answering.
-
-WSL itself does not start with Windows and stops when idle, so a Windows scheduled
-task, **"Fermata - keep WSL running"**, starts it hidden at logon
-(`conhost.exe --headless wsl.exe -d Ubuntu --exec sleep infinity`) and keeps it
-alive. Manage it in Task Scheduler, or remove it with
-`Unregister-ScheduledTask -TaskName "Fermata - keep WSL running"` in PowerShell.
-
-```sh
-cd ~/searxng
-docker compose up -d                          # start
-docker compose logs -f                        # follow logs
-docker compose pull && docker compose up -d   # update
-```
+- Load only a few engines you trust. Each search reaches every enabled engine, and
+  the upstream default includes Google.
+- Turn autocomplete off: otherwise every keystroke on the results page goes to an
+  engine.
+- Turn the image proxy on and favicon lookups off.
 
 Typed home-network addresses (private IPs such as `192.168.1.50:8080`, `localhost`,
 and `.local` names) open over `http://`; everything else opens over `https://`.
