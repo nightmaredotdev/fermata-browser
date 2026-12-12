@@ -2189,7 +2189,7 @@ mod native {
             return;
         }
         match previous {
-            Mode::Find => crate::find::stop(),
+            Mode::Find => crate::find::end(),
             Mode::List(_) => crate::lists::close(),
             Mode::Address => {}
         }
@@ -2221,7 +2221,7 @@ mod native {
             return;
         };
         match previous {
-            Mode::Find => crate::find::stop(),
+            Mode::Find => crate::find::end(),
             Mode::List(_) => crate::lists::close(),
             Mode::Address => return,
         }

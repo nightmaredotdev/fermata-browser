@@ -97,18 +97,22 @@ mix (a 2×2 grid, four in a row, one large page beside two small ones).
 - **`Ctrl+Tab`** goes through the tabs in strip order. Held, a list of the tabs
   appears over the page; each `Tab` (or `Shift+Tab`) marks the next or previous one,
   and releasing `Ctrl` switches to it, so the tabs in between are never loaded. A
-  quick press switches at once, without the list. A split is one row; the
-  picture-in-picture tab is not listed. A row can also be clicked.
+  quick press switches at once, without the list. A split is one row. The
+  picture-in-picture tab is the last row: choosing it puts the keyboard in its page
+  where it is (so `Space` pauses a video), and `Ctrl+Tab` there comes back to the
+  main window. A row can also be clicked.
 - **Typing in the address box** suggests up to six pages from the bookmarks and this
   session's history, those whose site starts with the typed text first. Nothing is
   marked, so `Enter` opens what was typed; `Down` marks a suggestion (`Up` from the
   first goes back to the typed text), and `Enter` or a click opens it in the tab.
   `Escape` closes the suggestions. Nothing is sent anywhere.
 - **`Ctrl+F`** turns the address box into a find field for the active page: matches
-  are highlighted, and the box ends with where the current one is ("3/12").
+  are highlighted, and the box ends with where the current one is ("3/12"). Pressed
+  in the picture-in-picture page, it finds in that page.
 - **`Ctrl+H`** turns the address box into a search through the pages visited since
   Fermata started, newest first, listed under it. Typing filters by title or address;
-  picking one switches to the tab showing it, or opens it in a new tab. The list is
+  picking one switches to the tab showing it, or opens it in the active tab if that
+  is a new, empty one, else in a new tab. The list is
   kept only in memory, at most 200 pages, and closing Fermata forgets it.
 - **`Ctrl+B`** does the same with the bookmarks, and **`Ctrl+J`** with this
   session's downloads (`Enter` or a click opens the file; `Shift+Enter` or a
@@ -170,8 +174,13 @@ puts itself on top. Only a game in exclusive full screen covers it, as it covers
 window; its borderless or windowed full screen does not.
 
 - `Ctrl+Alt+P` moves the active tab there: it leaves the tab strip, and the main
-  window shows the tab beside it. Pressed inside the picture-in-picture page, it brings the page back. Moving
-  another tab there sends the first one back as a background tab.
+  window shows the tab beside it (a new, empty one if it was the only tab). Pressed
+  inside the picture-in-picture page, it brings the page back. Moving another tab
+  there sends the first one back as a background tab.
+- **Shortcuts inside the page** work on it: bookmark, copy its address, fill a login,
+  developer tools, mute, close, and find (typed in the main window's address box,
+  matches in the page). Those that open something in the main window (new tab, the
+  lists, the address box, notes, the menu) bring the main window forward.
 - **Dragging a tab out of the window** does the same as `Ctrl+Alt+P`: the window
   appears as soon as the pointer leaves the main window and follows it until the
   button is let go. Bringing it back over the main window before letting go hides
@@ -187,6 +196,10 @@ window; its borderless or windowed full screen does not.
 - **Double-click the strip** to bring the page back into the tab strip and show it;
   **middle-click the strip** to put it back without showing it. `Alt+F4` on the
   window, or `Ctrl+W` inside the page, closes the tab (`Ctrl+Shift+T` reopens it).
+- **Reaching it from the keyboard:** `Ctrl+Tab` (it is the last row of the list), or
+  Windows' `Alt+Tab`, which lists the window under its page's title (as does Fermata's
+  taskbar button, which it shares). Either puts the keyboard in the page; `Ctrl+Tab`
+  inside it returns to the main window.
 - The page stays live and is never put to sleep, and it does not count towards
   **Tabs kept in RAM**.
 - With **Hide from screenshots and screen sharing** on, the window is hidden from

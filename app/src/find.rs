@@ -21,11 +21,22 @@ struct Session {
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    /// The floating page (picture-in-picture or link preview) find was started from.
+    static TARGET: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-/// Finds `term` in the active page, or clears the highlights when it is empty.
+/// Where the next find looks: a floating page, or the active page (`None`).
+pub fn target(tab: Option<u64>) {
+    TARGET.set(tab);
+}
+
+/// Finds `term` in the page (see `target`), or clears the highlights when it is empty.
 pub fn search(term: &str) {
-    let Some((tab, view)) = browser::active_view() else {
+    let floating = TARGET
+        .get()
+        .filter(|id| browser::pip_tab() == Some(*id) || browser::glance_tab() == Some(*id))
+        .and_then(|id| Some((id, browser::view_of(id)?)));
+    let Some((tab, view)) = floating.or_else(browser::active_view) else {
         toolbar::set_find_label(None);
         return;
     };
@@ -106,6 +117,12 @@ pub fn step(forward: bool) {
             };
         }
     }
+}
+
+/// Find mode ended: clears the highlights, and the next find looks in the active page.
+pub fn end() {
+    stop();
+    TARGET.set(None);
 }
 
 /// Ends finding and clears the highlights.
