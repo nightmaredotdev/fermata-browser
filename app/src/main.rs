@@ -19,11 +19,13 @@ mod panel;
 mod pip;
 mod privacy;
 mod profile;
+mod recovery;
 mod site;
 mod split;
 mod state;
 mod toolbar;
 mod ublock;
+mod uia;
 mod window;
 
 use windows::core::{w, HSTRING, PCSTR, PCWSTR};
@@ -54,27 +56,37 @@ fn main() {
     }
 }
 
-/// Windows draws popup menus (the settings menu, right-click in text boxes) dark, to
-/// match Fermata. uxtheme's SetPreferredAppMode (ordinal 135, 2 = always dark) and
-/// FlushMenuThemes (136) are undocumented but stable since Windows 10 1903, and used
-/// by Explorer itself; if they are missing, menus simply stay light.
-unsafe fn dark_menus() {
-    let Ok(uxtheme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
-        return;
+/// Popup menus (the settings menu, right-click in text boxes) match the theme: light,
+/// dark, or Windows' setting for apps. uxtheme's SetPreferredAppMode (ordinal 135;
+/// 1 follows Windows, 2 is dark, 3 light), RefreshImmersiveColorPolicyState (104) and
+/// FlushMenuThemes (136) are undocumented but stable since Windows 10 1903, and used by
+/// Explorer itself; if they are missing, menus simply stay light.
+pub fn set_menu_theme() {
+    use customization::Theme;
+    let mode = match state::with(|browser| browser.config.theme).unwrap_or_default() {
+        Theme::Windows => 1,
+        Theme::Dark => 2,
+        Theme::Light => 3,
     };
-    let (Some(set_mode), Some(flush)) = (
-        GetProcAddress(uxtheme, PCSTR(135usize as *const u8)),
-        GetProcAddress(uxtheme, PCSTR(136usize as *const u8)),
-    ) else {
-        return;
-    };
-    type Found = unsafe extern "system" fn() -> isize;
-    type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
-    type FlushMenuThemes = unsafe extern "system" fn();
-    let set_mode = std::mem::transmute::<Found, SetPreferredAppMode>(set_mode);
-    let flush = std::mem::transmute::<Found, FlushMenuThemes>(flush);
-    set_mode(2);
-    flush();
+    unsafe {
+        let Ok(uxtheme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        else {
+            return;
+        };
+        let (Some(set_mode), Some(refresh), Some(flush)) = (
+            GetProcAddress(uxtheme, PCSTR(135usize as *const u8)),
+            GetProcAddress(uxtheme, PCSTR(104usize as *const u8)),
+            GetProcAddress(uxtheme, PCSTR(136usize as *const u8)),
+        ) else {
+            return;
+        };
+        type Found = unsafe extern "system" fn() -> isize;
+        type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+        type Plain = unsafe extern "system" fn();
+        std::mem::transmute::<Found, SetPreferredAppMode>(set_mode)(mode);
+        std::mem::transmute::<Found, Plain>(refresh)();
+        std::mem::transmute::<Found, Plain>(flush)();
+    }
 }
 
 /// Fermata's settings folder. Fermata was called Still: its folder is moved here on the
@@ -137,7 +149,6 @@ fn run() -> Result<(), String> {
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        dark_menus();
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
             .ok()
             .map_err(|error| format!("Could not initialize COM: {error}"))?;
@@ -149,7 +160,7 @@ fn run() -> Result<(), String> {
     let config_dir = settings_folder(&app_data);
     default_browser::rename_entries();
     let config = customization::load_or_create(&config_dir)?;
-    let (session_dir, session_lock) = privacy::create_session_directory()?;
+    let (session_dir, session_lock, left) = privacy::create_session_directory()?;
     state::init(state::Browser::new(
         session_dir,
         session_lock,
@@ -157,6 +168,7 @@ fn run() -> Result<(), String> {
         config,
     ));
 
+    set_menu_theme();
     let hwnd = window::create()?;
     toolbar::create(hwnd)?;
     if state::with(|browser| browser.config.privacy.hide_from_capture).unwrap_or(false) {
@@ -173,11 +185,17 @@ fn run() -> Result<(), String> {
         Some(link) => browser::Action::OpenLink(link),
         None => browser::Action::NewTab,
     });
+    recovery::offer(left);
     window::run_loop();
+    clean_up();
+    Ok(())
+}
+
+/// What Fermata leaves behind is removed, once the engine has exited (or did not
+/// answer in time).
+fn clean_up() {
     // An address Fermata copied does not outlive it on the clipboard.
     clipboard::clear();
-
-    // The engine has exited (or did not answer in time); its profile can go now.
     if let Some(mut browser) = state::take() {
         let lock = browser.session_lock.take();
         let dir = browser.session_dir.clone();
@@ -185,5 +203,32 @@ fn run() -> Result<(), String> {
         drop(browser);
         privacy::remove_session(&dir, lock);
     }
-    Ok(())
+}
+
+/// Windows is signing out, restarting or shutting down, and ends Fermata a few seconds
+/// after this returns: Fermata closes as usual (kept sign-ins saved, the engine
+/// stopped) for up to three seconds, then removes its session folder and exits, so
+/// nothing is left in the Temp folder. The tabs are therefore not offered again at the
+/// next start, as after a normal close.
+pub fn session_ending() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT,
+    };
+    browser::shutdown();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut message = MSG::default();
+    'wait: while std::time::Instant::now() < deadline {
+        unsafe {
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                if message.message == WM_QUIT {
+                    break 'wait;
+                }
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    clean_up();
+    std::process::exit(0);
 }

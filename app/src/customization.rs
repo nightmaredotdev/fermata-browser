@@ -29,9 +29,12 @@ pub const DEFAULT_SELF_HOSTED_SEARCH_URL: &str = "http://localhost:8080/search?q
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct CustomizationConfig {
-    /// Removed setting (the theme is fixed dark); still accepted in older files.
+    /// Removed setting (replaced by `theme`); still accepted in older files.
     #[serde(skip_serializing)]
     pub appearance: IgnoredAny,
+    /// Light, dark, or Windows' setting for apps (the default). Windows' high contrast,
+    /// when on, is used whatever this says.
+    pub theme: Theme,
     pub webpage: Webpage,
     pub shortcuts: Shortcuts,
     pub performance: Performance,
@@ -54,6 +57,7 @@ impl Default for CustomizationConfig {
     fn default() -> Self {
         Self {
             appearance: IgnoredAny,
+            theme: Theme::default(),
             webpage: Webpage::default(),
             shortcuts: Shortcuts::default(),
             performance: Performance::default(),
@@ -62,6 +66,30 @@ impl Default for CustomizationConfig {
             fallback_search_url: IgnoredAny,
             self_hosted_search: false,
             self_hosted_search_url: DEFAULT_SELF_HOSTED_SEARCH_URL.into(),
+        }
+    }
+}
+
+/// Fermata's colours, and the light or dark sites are told (see `toolbar::read_theme`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Windows,
+    Light,
+    Dark,
+}
+
+/// Read by hand from its name: serde's generated reader is about 900 bytes of the exe.
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "windows" => Ok(Theme::Windows),
+            "light" => Ok(Theme::Light),
+            "dark" => Ok(Theme::Dark),
+            _ => Err(serde::de::Error::custom(
+                "theme must be windows, light or dark",
+            )),
         }
     }
 }
@@ -77,6 +105,10 @@ pub struct Webpage {
     /// The engine's right-click menu on pages (Back, Refresh, Copy, Open link in new
     /// window, ...). Off: right-clicking a page does nothing.
     pub context_menu: bool,
+    /// DRM-protected media (Widevine) plays: the engine's bundled Widevine module is
+    /// registered. Off by default, as in LibreWolf: the module is closed source, and
+    /// sites can see it is there.
+    pub drm: bool,
 }
 
 impl Default for Webpage {
@@ -85,12 +117,13 @@ impl Default for Webpage {
             reduce_motion: IgnoredAny,
             javascript: true,
             context_menu: true,
+            drm: false,
         }
     }
 }
 
 // Unknown keys are ignored here, not refused, so a shortcut that was removed (such as
-// `popOutSplit`) does not make an older preferences file invalid.
+// `popOutSplit` or `splitRight`) does not make an older preferences file invalid.
 // Read by hand (see the `Deserialize` below): serde's generated reader for 26 fields
 // is about 18 KB of the exe.
 #[derive(Debug, Clone, Serialize)]
@@ -107,12 +140,6 @@ pub struct Shortcuts {
     pub fill_login: String,
     /// Opens the page's developer tools.
     pub dev_tools: String,
-    /// Shows the active tab side by side with the tab to its right, or to its left.
-    pub split_right: String,
-    pub split_left: String,
-    /// Shows the active tab above the tab to its right, or below the tab to its left.
-    pub split_below: String,
-    pub split_above: String,
     /// Takes the active tab out of the split, staying on the split.
     pub leave_split: String,
     /// Moves the active tab to the picture-in-picture window, or brings it back.
@@ -143,7 +170,7 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     /// UI action names paired with their configured key combos.
-    pub fn actions(&self) -> [(&'static str, &str); 26] {
+    pub fn actions(&self) -> [(&'static str, &str); 22] {
         [
             ("focusAddress", &self.focus_address),
             ("newTab", &self.new_tab),
@@ -154,10 +181,6 @@ impl Shortcuts {
             ("customize", &self.customize),
             ("fillLogin", &self.fill_login),
             ("devTools", &self.dev_tools),
-            ("splitRight", &self.split_right),
-            ("splitLeft", &self.split_left),
-            ("splitBelow", &self.split_below),
-            ("splitAbove", &self.split_above),
             ("leaveSplit", &self.leave_split),
             ("pictureInPicture", &self.picture_in_picture),
             ("find", &self.find),
@@ -175,7 +198,7 @@ impl Shortcuts {
     }
 
     /// The same, to change: one place per setting name.
-    fn slots(&mut self) -> [(&'static str, &mut String); 26] {
+    fn slots(&mut self) -> [(&'static str, &mut String); 22] {
         [
             ("focusAddress", &mut self.focus_address),
             ("newTab", &mut self.new_tab),
@@ -186,10 +209,6 @@ impl Shortcuts {
             ("customize", &mut self.customize),
             ("fillLogin", &mut self.fill_login),
             ("devTools", &mut self.dev_tools),
-            ("splitRight", &mut self.split_right),
-            ("splitLeft", &mut self.split_left),
-            ("splitBelow", &mut self.split_below),
-            ("splitAbove", &mut self.split_above),
             ("leaveSplit", &mut self.leave_split),
             ("pictureInPicture", &mut self.picture_in_picture),
             ("find", &mut self.find),
@@ -310,10 +329,6 @@ impl Default for Shortcuts {
             customize: "Ctrl+,".into(),
             fill_login: "Ctrl+Shift+L".into(),
             dev_tools: "F12".into(),
-            split_right: "Ctrl+Alt+\\".into(),
-            split_left: "Ctrl+Alt+Shift+\\".into(),
-            split_below: "Ctrl+Alt+/".into(),
-            split_above: "Ctrl+Alt+Shift+/".into(),
             leave_split: "Ctrl+Alt+Backspace".into(),
             picture_in_picture: "Ctrl+Alt+P".into(),
             find: "Ctrl+F".into(),
@@ -384,6 +399,9 @@ pub struct PrivacyDeclaration {
     pub ask_before_download: IgnoredAny,
     /// Fermata's window is left out of screenshots, recordings and screen sharing.
     pub hide_from_capture: bool,
+    /// Copies are cleared from the clipboard after 10 seconds and when Fermata closes,
+    /// as KeePassXC does with passwords (see `clipboard`).
+    pub clear_copies: bool,
     /// When a service Fermata relies on is down, another takes over: the fallback search
     /// engine for an unreachable one, and a second encrypted DNS resolver. Off, Fermata
     /// only uses what is configured, and fails instead.
@@ -404,10 +422,6 @@ pub struct PrivacyDeclaration {
     /// Pages are told the time zone is UTC and the PC has 4 processor cores (see
     /// `privacy::fingerprint`). Off by default: times on sites show in UTC.
     pub resist_fingerprinting: bool,
-    /// Age gates that only ask visitors to declare their age are answered as an adult
-    /// (see consent.js). Off by default: answering declares the user an adult. Applies
-    /// to tabs opened after the setting changes.
-    pub answer_age_gates: bool,
 }
 
 /// Permissions a page can ask for: name, menu label, refused by default.
@@ -450,8 +464,8 @@ impl Default for PrivacyDeclaration {
             plain_http_sites: Vec::new(),
             site_permissions: Vec::new(),
             resist_fingerprinting: false,
-            answer_age_gates: false,
             hide_from_capture: false,
+            clear_copies: false,
         }
     }
 }
@@ -527,6 +541,21 @@ fn is_site_name(site: &str) -> bool {
         && site
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte))
+}
+
+/// The self-hosted search address for a SearXNG page on this PC or the home network:
+/// its `search` page beside the one shown, so `http://localhost:9123/` gives
+/// `http://localhost:9123/search?q=%s`. `None` for pages elsewhere.
+pub fn self_hosted_from_page(page: &str) -> Option<String> {
+    let url = url::Url::parse(page).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || !crate::browser::is_local_host(url.host_str()?)
+    {
+        return None;
+    }
+    let mut search = url.join("search").ok()?;
+    search.set_query(None);
+    search.set_fragment(None);
+    Some(format!("{search}?q=%s"))
 }
 
 /// Older versions had no self-hosted switch: an engine on this PC or the home network
@@ -696,6 +725,32 @@ mod tests {
     }
 
     #[test]
+    fn a_local_page_gives_its_search_address() {
+        for (page, want) in [
+            (
+                "http://localhost:9123/",
+                Some("http://localhost:9123/search?q=%s"),
+            ),
+            (
+                "http://localhost:9123/search?q=rust&page=2#top",
+                Some("http://localhost:9123/search?q=%s"),
+            ),
+            (
+                "http://192.168.1.50/searxng/",
+                Some("http://192.168.1.50/searxng/search?q=%s"),
+            ),
+            ("https://example.com/", None),
+            ("file:///C:/page.html", None),
+        ] {
+            assert_eq!(
+                super::self_hosted_from_page(page).as_deref(),
+                want,
+                "{page}"
+            );
+        }
+    }
+
+    #[test]
     fn a_home_network_engine_becomes_the_self_hosted_one() {
         let source = r#"{"searchUrl":"http://localhost:8080/search?q=%s","fallbackSearchUrl":"https://html.duckduckgo.com/html/?q=%s"}"#;
         let mut config: CustomizationConfig = serde_json::from_str(source).unwrap();
@@ -834,6 +889,16 @@ mod older_files {
         let mut config = CustomizationConfig::default();
         config.privacy.refused_permissions.push("everything".into());
         assert!(validate(&config).is_err());
+    }
+
+    #[test]
+    fn the_theme_follows_windows_unless_chosen() {
+        assert_eq!(CustomizationConfig::default().theme, Theme::Windows);
+        let config: CustomizationConfig = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(config.theme, Theme::Light);
+        let written = serde_json::to_string(&CustomizationConfig::default()).unwrap();
+        assert!(written.contains(r#""theme":"windows""#));
+        assert!(serde_json::from_str::<CustomizationConfig>(r#"{"theme":"blue"}"#).is_err());
     }
 
     #[test]

@@ -28,6 +28,8 @@ url = "2"
 idna = { version = "1", default-features = false, features = ["alloc"] }
 idna_adapter = "~1.0.0"
 webview2-com = "=0.38.2"
+# UI Automation elements (see uia.rs); already used by webview2-com.
+windows-core = "0.61"
 windows = { version = "0.61", features = [
   "ApplicationModel_DataTransfer",
   "Win32_Foundation",
@@ -41,10 +43,13 @@ windows = { version = "0.61", features = [
   "Win32_System_IO",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
+  "Win32_System_Ole",
   "Win32_System_Pipes",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
   "Win32_UI_Controls_Dialogs",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",

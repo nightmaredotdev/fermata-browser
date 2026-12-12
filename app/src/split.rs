@@ -31,6 +31,11 @@ const BORDER: i32 = 2;
 /// Dropping a tab this close to the page area's outer edge puts it along the whole
 /// edge, at 100% scale.
 const EDGE_BAND: i32 = 28;
+/// Dropping a tab this close to a line between pages puts it there, the row or column
+/// evened out, at 100% scale.
+const LINE_BAND: i32 = 12;
+/// Holds a moving tab's new place while it leaves its old one.
+const PLACEHOLDER: u64 = u64::MAX;
 
 thread_local! {
     /// The line being dragged, as the path to its split (see `Pane::node_mut`).
@@ -115,40 +120,181 @@ impl Pane {
         }
     }
 
-    /// The whole layout cut in two, with `new` along one edge (`after`: right or bottom).
-    pub fn wrap(self, new: u64, side_by_side: bool, after: bool) -> Pane {
-        let (first, second) = if after {
-            (self, Pane::Tab(new))
-        } else {
-            (Pane::Tab(new), self)
-        };
-        Pane::Split {
-            side_by_side,
-            ratio: 0.5,
-            first: Box::new(first),
-            second: Box::new(second),
+    /// Puts `new` beside `target` that way (`after`: right or below), every page of that
+    /// row or column getting the same share. `target` not yet in such a row is cut in
+    /// half, which is the same thing for two pages.
+    pub fn insert_even(&mut self, target: u64, new: u64, side_by_side: bool, after: bool) -> bool {
+        let row = matches!(self, Pane::Split { side_by_side: way, .. } if *way == side_by_side)
+            && self.row_holds(side_by_side, target);
+        if row {
+            let mut members = Vec::new();
+            self.row_members(side_by_side, &[], &[], &mut members, &mut None);
+            let Some(at) = members
+                .iter()
+                .position(|member| *member == Pane::Tab(target))
+            else {
+                return false;
+            };
+            members.insert(if after { at + 1 } else { at }, Pane::Tab(new));
+            *self = even_row(members, side_by_side);
+            return true;
+        }
+        match self {
+            Pane::Tab(id) if *id == target => self.split(target, new, side_by_side, after),
+            Pane::Tab(_) => false,
+            Pane::Split { first, second, .. } => {
+                first.insert_even(target, new, side_by_side, after)
+                    || second.insert_even(target, new, side_by_side, after)
+            }
         }
     }
 
-    /// The layout without a tab: the other side of its split takes its place.
-    pub fn without(self, id: u64) -> Option<Pane> {
+    /// Puts `new` where the line at `path` is, every page of that line's row or column
+    /// getting the same share.
+    pub fn insert_at_line(&mut self, path: &[bool], new: u64) -> bool {
+        let Some(Pane::Split { side_by_side, .. }) = self.node(path) else {
+            return false;
+        };
+        let way = *side_by_side;
+        // The row starts at the highest split above the line that runs the same way.
+        let mut top = path.len();
+        while top > 0
+            && matches!(self.node(&path[..top - 1]), Some(Pane::Split { side_by_side, .. }) if *side_by_side == way)
+        {
+            top -= 1;
+        }
+        let Some(row) = self.node_mut(&path[..top]) else {
+            return false;
+        };
+        let mut members = Vec::new();
+        let mut at = None;
+        row.row_members(way, &path[..top], path, &mut members, &mut at);
+        let Some(at) = at else {
+            return false;
+        };
+        members.insert(at, Pane::Tab(new));
+        *row = even_row(members, way);
+        true
+    }
+
+    /// Whether `id` is one of the pages of this row itself (not inside a part of it
+    /// cut the other way).
+    fn row_holds(&self, side_by_side: bool, id: u64) -> bool {
         match self {
-            Pane::Tab(tab) => (tab != id).then_some(Pane::Tab(tab)),
+            Pane::Tab(tab) => *tab == id,
             Pane::Split {
-                side_by_side,
+                side_by_side: way,
+                first,
+                second,
+                ..
+            } if *way == side_by_side => {
+                first.row_holds(side_by_side, id) || second.row_holds(side_by_side, id)
+            }
+            Pane::Split { .. } => false,
+        }
+    }
+
+    /// The parts of this row in order; `at` is set to how many come before the line
+    /// at `line` (paths are from the top of the layout, `path` being this node's).
+    fn row_members(
+        &self,
+        side_by_side: bool,
+        path: &[bool],
+        line: &[bool],
+        members: &mut Vec<Pane>,
+        at: &mut Option<usize>,
+    ) {
+        match self {
+            Pane::Split {
+                side_by_side: way,
+                first,
+                second,
+                ..
+            } if *way == side_by_side => {
+                let mut down = path.to_vec();
+                down.push(false);
+                first.row_members(side_by_side, &down, line, members, at);
+                if path == line {
+                    *at = Some(members.len());
+                }
+                *down.last_mut().unwrap() = true;
+                second.row_members(side_by_side, &down, line, members, at);
+            }
+            _ => members.push(self.clone()),
+        }
+    }
+
+    /// The node at a path of sides from the top (`true` for the second side).
+    fn node(&self, path: &[bool]) -> Option<&Pane> {
+        let Some((&second_side, rest)) = path.split_first() else {
+            return Some(self);
+        };
+        match self {
+            Pane::Split { first, second, .. } => {
+                if second_side {
+                    second.node(rest)
+                } else {
+                    first.node(rest)
+                }
+            }
+            Pane::Tab(_) => None,
+        }
+    }
+
+    /// The layout without a tab. The other pages of its row (or column) share its space
+    /// in proportion to their sizes: from three equal pages, two halves are left.
+    pub fn without(mut self, id: u64) -> Option<Pane> {
+        if self == Pane::Tab(id) {
+            return None;
+        }
+        self.leave_row(id);
+        Some(self)
+    }
+
+    fn leave_row(&mut self, id: u64) -> bool {
+        let Pane::Split { side_by_side, .. } = self else {
+            return false;
+        };
+        let way = *side_by_side;
+        // The first split down from the top whose row holds the tab is that row's top.
+        if self.row_holds(way, id) {
+            let mut members = Vec::new();
+            self.row_shares(way, 1.0, &mut members);
+            members.retain(|(member, _)| *member != Pane::Tab(id));
+            *self = shared_row(members, way);
+            return true;
+        }
+        let Pane::Split { first, second, .. } = self else {
+            return false;
+        };
+        first.leave_row(id) || second.leave_row(id)
+    }
+
+    /// The parts of this row in order, with each one's share of it.
+    fn row_shares(&self, side_by_side: bool, share: f64, out: &mut Vec<(Pane, f64)>) {
+        match self {
+            Pane::Split {
+                side_by_side: way,
                 ratio,
                 first,
                 second,
-            } => match (first.without(id), second.without(id)) {
-                (Some(first), Some(second)) => Some(Pane::Split {
-                    side_by_side,
-                    ratio,
-                    first: Box::new(first),
-                    second: Box::new(second),
-                }),
-                (first, second) => first.or(second),
-            },
+            } if *way == side_by_side => {
+                first.row_shares(side_by_side, share * ratio, out);
+                second.row_shares(side_by_side, share * (1.0 - ratio), out);
+            }
+            _ => out.push((self.clone(), share)),
         }
+    }
+
+    /// The layout with `new` along a whole edge (`after`: right or bottom). When the
+    /// layout is already a row that way, `new` joins it and every page of it gets the
+    /// same share; otherwise it takes half.
+    pub fn with_edge(self, new: u64, side_by_side: bool, after: bool) -> Pane {
+        let mut members = Vec::new();
+        self.row_members(side_by_side, &[], &[], &mut members, &mut None);
+        let at = if after { members.len() } else { 0 };
+        members.insert(at, Pane::Tab(new));
+        even_row(members, side_by_side)
     }
 
     /// Swaps the two sides of the split `id` sits directly in; the sizes stay.
@@ -271,6 +417,29 @@ impl Pane {
     }
 }
 
+/// Parts in a row (or column) of equal shares.
+fn even_row(members: Vec<Pane>, side_by_side: bool) -> Pane {
+    shared_row(
+        members.into_iter().map(|member| (member, 1.0)).collect(),
+        side_by_side,
+    )
+}
+
+/// Parts in a row (or column) with the given shares, scaled to fill it.
+fn shared_row(mut members: Vec<(Pane, f64)>, side_by_side: bool) -> Pane {
+    let total: f64 = members.iter().map(|(_, share)| share).sum();
+    let (first, share) = members.remove(0);
+    if members.is_empty() {
+        return first;
+    }
+    Pane::Split {
+        side_by_side,
+        ratio: if total > 0.0 { share / total } else { 0.5 },
+        first: Box::new(first),
+        second: Box::new(shared_row(members, side_by_side)),
+    }
+}
+
 /// The first side, the line, and the second side of an area cut in two.
 pub fn halves(area: RECT, side_by_side: bool, ratio: f64, gap: i32) -> [RECT; 3] {
     let (start, end) = if side_by_side {
@@ -344,9 +513,17 @@ pub fn has_room(layout: &Pane, target: u64, side_by_side: bool) -> bool {
         .is_some_and(|rect| (length(&rect, side_by_side) - scaled(GAP)) / 2 >= scaled(MIN_SPLIT))
 }
 
-/// Whether the whole page area is big enough to cut in two that way.
-pub fn can_span(side_by_side: bool) -> bool {
-    (length(&page_area(), side_by_side) - scaled(GAP)) / 2 >= scaled(MIN_SPLIT)
+/// Whether a changed layout still gives every page it made smaller (and any new one)
+/// at least the minimum that way.
+pub fn fits(old: &Pane, new: &Pane, side_by_side: bool) -> bool {
+    let before = all_rects(old);
+    all_rects(new).into_iter().all(|(id, rect)| {
+        let now = length(&rect, side_by_side);
+        let was = before
+            .iter()
+            .find_map(|(tab, rect)| (*tab == id).then(|| length(rect, side_by_side)));
+        was.is_some_and(|was| now >= was) || now >= scaled(MIN_SPLIT)
+    })
 }
 
 fn shown_split() -> Option<Pane> {
@@ -548,8 +725,9 @@ pub struct Drop {
     pub after: bool,
     /// Dropped in the middle of a page: the two trade places.
     pub swap: bool,
-    /// Dropped along the page area's outer edge: the tab spans that whole edge.
-    pub span: bool,
+    /// Dropped on the line between pages, or along the page area's outer edge: the
+    /// layout it makes (that row or column shared equally).
+    pub layout: Option<Pane>,
     preview: RECT,
 }
 
@@ -567,8 +745,12 @@ pub fn drop_at(dragged: u64, screen: POINT) -> Option<Drop> {
     }
     let active = state::with(|browser| browser.active().map(|tab| tab.id)).flatten()?;
     let layout = shown_split().unwrap_or(Pane::Tab(active));
+    // On an outer edge or a line, nothing else happens even when that drop cannot.
     if let Some(drop) = edge_drop(&layout, dragged, area, point) {
-        return Some(drop);
+        return drop;
+    }
+    if let Some(drop) = line_drop(&layout, dragged, point) {
+        return drop;
     }
     let (target, pane) = all_rects(&layout)
         .into_iter()
@@ -588,7 +770,7 @@ pub fn drop_at(dragged: u64, screen: POINT) -> Option<Drop> {
             side_by_side,
             after,
             swap: true,
-            span: false,
+            layout: None,
             preview: pane,
         });
     }
@@ -614,14 +796,63 @@ pub fn drop_at(dragged: u64, screen: POINT) -> Option<Drop> {
         side_by_side,
         after,
         swap: false,
-        span: false,
+        layout: None,
+        preview,
+    })
+}
+
+/// A drop on (or right beside) the line between two pages: the tab goes in there, and
+/// that row or column is evened out. A tab already on screen moves there. `None` when
+/// the point is not on a line.
+fn line_drop(layout: &Pane, dragged: u64, point: POINT) -> Option<Option<Drop>> {
+    let band = scaled(LINE_BAND);
+    let line = all_lines(layout).into_iter().find(|line| {
+        let mut rect = line.rect;
+        if line.side_by_side {
+            rect.left -= band;
+            rect.right += band;
+        } else {
+            rect.top -= band;
+            rect.bottom += band;
+        }
+        inside(&rect, point)
+    })?;
+    Some(line_layout(layout, dragged, line))
+}
+
+fn line_layout(layout: &Pane, dragged: u64, line: Line) -> Option<Drop> {
+    let on_screen = layout.has(dragged);
+    if layout.tabs().len() - usize::from(on_screen) >= MAX_PAGES {
+        return None;
+    }
+    // Put in first (the line's path is the layout's on screen), then leave the old place.
+    let mut next = layout.clone();
+    let mark = if on_screen { PLACEHOLDER } else { dragged };
+    if !next.insert_at_line(&line.path, mark) {
+        return None;
+    }
+    if on_screen {
+        next = next.without(dragged)?;
+        next.exchange(PLACEHOLDER, dragged);
+    }
+    if next == *layout || !fits(layout, &next, line.side_by_side) {
+        return None;
+    }
+    let preview = pane_of(dragged, &next)?;
+    Some(Drop {
+        target: dragged,
+        side_by_side: line.side_by_side,
+        after: true,
+        swap: false,
+        layout: Some(next),
         preview,
     })
 }
 
 /// A drop in the band along the page area's outer edge of a split: the tab goes along
-/// that whole edge, beside every page.
-fn edge_drop(layout: &Pane, dragged: u64, area: RECT, point: POINT) -> Option<Drop> {
+/// that whole edge, beside every page (see `Pane::with_edge`). `None` when the point is
+/// not in that band.
+fn edge_drop(layout: &Pane, dragged: u64, area: RECT, point: POINT) -> Option<Option<Drop>> {
     if !matches!(layout, Pane::Split { .. }) {
         return None;
     }
@@ -636,27 +867,29 @@ fn edge_drop(layout: &Pane, dragged: u64, area: RECT, point: POINT) -> Option<Dr
     if distance >= band {
         return None;
     }
+    Some(edge_layout(layout, dragged, side_by_side, after))
+}
+
+fn edge_layout(layout: &Pane, dragged: u64, side_by_side: bool, after: bool) -> Option<Drop> {
     let rest = if layout.has(dragged) {
         layout.clone().without(dragged)?
     } else {
         layout.clone()
     };
-    if rest.tabs().len() >= MAX_PAGES || !can_span(side_by_side) {
+    if rest.tabs().len() >= MAX_PAGES {
         return None;
     }
-    let mut preview = area;
-    match (side_by_side, after) {
-        (true, true) => preview.left = (area.left + area.right) / 2,
-        (true, false) => preview.right = (area.left + area.right) / 2,
-        (false, true) => preview.top = (area.top + area.bottom) / 2,
-        (false, false) => preview.bottom = (area.top + area.bottom) / 2,
+    let next = rest.with_edge(dragged, side_by_side, after);
+    if next == *layout || !fits(layout, &next, side_by_side) {
+        return None;
     }
+    let preview = pane_of(dragged, &next)?;
     Some(Drop {
-        target: rest.first_tab(),
+        target: dragged,
         side_by_side,
         after,
         swap: false,
-        span: true,
+        layout: Some(next),
         preview,
     })
 }
@@ -707,12 +940,15 @@ pub fn drop_tab(dragged: u64, screen: POINT) {
             target: drop.target,
             dragged,
         }),
+        Some(Drop {
+            layout: Some(layout),
+            ..
+        }) => browser::show_layout(layout, dragged),
         Some(drop) => browser::run(Action::SplitWith {
             target: drop.target,
             dragged,
             side_by_side: drop.side_by_side,
             after: drop.after,
-            span: drop.span,
         }),
         None => {}
     }
@@ -877,7 +1113,7 @@ mod tests {
     fn wrapping_puts_a_tab_along_a_whole_edge() {
         let mut pair = Pane::Tab(1);
         pair.split(1, 2, true, true);
-        let spanned = pair.wrap(3, false, true);
+        let spanned = pair.with_edge(3, false, true);
         assert_eq!(spanned.tabs(), vec![1, 2, 3]);
         let mut rects = Vec::new();
         spanned.rects(AREA, 6, &mut rects);
@@ -922,5 +1158,126 @@ mod tests {
                 ..
             }
         ));
+    }
+}
+
+#[cfg(test)]
+mod even_tests {
+    use super::Pane;
+
+    fn row(side_by_side: bool, parts: &[Pane]) -> Pane {
+        super::even_row(parts.to_vec(), side_by_side)
+    }
+
+    fn shares(pane: &Pane) -> Vec<(u64, f64)> {
+        fn walk(pane: &Pane, share: f64, out: &mut Vec<(u64, f64)>) {
+            match pane {
+                Pane::Tab(id) => out.push((*id, share)),
+                Pane::Split {
+                    ratio,
+                    first,
+                    second,
+                    ..
+                } => {
+                    walk(first, share * ratio, out);
+                    walk(second, share * (1.0 - ratio), out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(pane, 1.0, &mut out);
+        out
+    }
+
+    #[test]
+    fn pages_added_beside_one_share_their_row_evenly() {
+        let mut layout = Pane::Tab(1);
+        assert!(layout.insert_even(1, 2, true, true));
+        assert!(layout.insert_even(1, 3, true, true));
+        assert_eq!(layout.tabs(), [1, 3, 2]);
+        for (_, share) in shares(&layout) {
+            assert!((share - 1.0 / 3.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_page_in_a_column_is_cut_when_added_beside() {
+        // (1 above 2) beside 3: beside 1 cuts 1, the rest keep their place.
+        let mut layout = row(
+            true,
+            &[row(false, &[Pane::Tab(1), Pane::Tab(2)]), Pane::Tab(3)],
+        );
+        assert!(layout.insert_even(1, 4, true, true));
+        assert_eq!(layout.tabs(), [1, 4, 2, 3]);
+        let Pane::Split { first, .. } = &layout else {
+            panic!("not a split");
+        };
+        let Pane::Split { first: top, .. } = first.as_ref() else {
+            panic!("not a split");
+        };
+        assert_eq!(top.tabs(), [1, 4]);
+    }
+
+    #[test]
+    fn a_page_dropped_on_a_line_goes_there_evenly() {
+        // 1 | (2 | 3), dropped on the line between 2 and 3.
+        let mut layout = Pane::Split {
+            side_by_side: true,
+            ratio: 0.5,
+            first: Box::new(Pane::Tab(1)),
+            second: Box::new(row(true, &[Pane::Tab(2), Pane::Tab(3)])),
+        };
+        assert!(layout.insert_at_line(&[true], 4));
+        assert_eq!(layout.tabs(), [1, 2, 4, 3]);
+        for (_, share) in shares(&layout) {
+            assert!((share - 0.25).abs() < 1e-9);
+        }
+        assert!(!layout
+            .clone()
+            .insert_at_line(&[false, false, false, false], 5));
+    }
+
+    #[test]
+    fn the_pages_left_share_a_leaving_page_space_in_proportion() {
+        let thirds = row(true, &[Pane::Tab(1), Pane::Tab(2), Pane::Tab(3)]);
+        for leaving in [1, 2, 3] {
+            let rest = thirds.clone().without(leaving).unwrap();
+            for (_, share) in shares(&rest) {
+                assert!((share - 0.5).abs() < 1e-9, "{leaving}: {rest:?}");
+            }
+        }
+        // 1 at a half, 2 and 3 at a quarter: without 3, 1 keeps twice 2's size.
+        let mut wide = Pane::Tab(1);
+        wide.split(1, 2, true, true);
+        wide.split(2, 3, true, true);
+        let rest = wide.without(3).unwrap();
+        let got = shares(&rest);
+        assert!((got[0].1 - 2.0 / 3.0).abs() < 1e-9 && (got[1].1 - 1.0 / 3.0).abs() < 1e-9);
+        // A page of a column inside a row: only the column changes.
+        let mixed = row(
+            true,
+            &[
+                row(false, &[Pane::Tab(1), Pane::Tab(2), Pane::Tab(3)]),
+                Pane::Tab(4),
+            ],
+        );
+        let got = shares(&mixed.without(2).unwrap());
+        assert_eq!(got.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1, 3, 4]);
+        for (want, (_, share)) in [0.25, 0.25, 0.5].iter().zip(got) {
+            assert!((share - want).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_page_dropped_on_an_outer_edge_joins_that_row_evenly() {
+        let pair = row(true, &[Pane::Tab(1), Pane::Tab(2)]);
+        let grown = pair.clone().with_edge(3, true, false);
+        assert_eq!(grown.tabs(), [3, 1, 2]);
+        for (_, share) in shares(&grown) {
+            assert!((share - 1.0 / 3.0).abs() < 1e-9);
+        }
+        // Across the row it takes the whole bottom half.
+        let under = pair.with_edge(3, false, true);
+        assert_eq!(shares(&under).last().copied(), Some((3, 0.5)));
     }
 }

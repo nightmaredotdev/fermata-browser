@@ -75,6 +75,7 @@ pub fn show(kind: Kind, rows: Vec<Row>, highlight: usize) {
         });
     });
     keep_in_view();
+    announce_highlight();
     let Some(hwnd) = hwnd().or_else(create) else {
         return;
     };
@@ -120,10 +121,42 @@ pub fn set_highlight(highlight: usize) {
         }
     });
     keep_in_view();
+    announce_highlight();
     if let Some(hwnd) = hwnd() {
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
+    }
+}
+
+/// The list never takes the focus (typing stays in the address box), so a screen
+/// reader is told the marked row each time it changes.
+fn announce_highlight() {
+    thread_local! {
+        static LAST: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+    // Nothing to build without a screen reader.
+    if !crate::uia::listening() {
+        return;
+    }
+    let text = PANEL.with(|cell| {
+        let cell = cell.borrow();
+        let panel = cell.as_ref()?;
+        let row = panel.rows.get(panel.highlight)?;
+        Some(format!(
+            "{}{}{}, {} of {}",
+            row.title,
+            if row.detail.is_empty() { "" } else { ", " },
+            row.detail,
+            panel.highlight + 1,
+            panel.rows.len()
+        ))
+    });
+    let Some(text) = text else {
+        return;
+    };
+    if LAST.with(|last| last.replace(text.clone())) != text {
+        crate::uia::announce(window::hwnd(), &text);
     }
 }
 

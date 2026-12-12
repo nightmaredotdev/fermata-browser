@@ -35,6 +35,8 @@ pub const UBLOCK_TIMER: usize = 9;
 pub const PERMISSION_TIMER: usize = 10;
 pub const FREEZE_TIMER: usize = 11;
 pub const COPY_TIMER: usize = 12;
+pub const RECOVERY_TIMER: usize = 13;
+pub const DOWNLOAD_POLL_TIMER: usize = 14;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -405,6 +407,10 @@ unsafe extern "system" fn window_proc(
             );
             return LRESULT(0);
         }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+            // Light or dark for apps ("ImmersiveColorSet"), or high contrast.
+            toolbar::theme_changed();
+        }
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();
@@ -473,6 +479,8 @@ unsafe extern "system" fn window_proc(
                 PERMISSION_TIMER => crate::privacy::ask_permissions(),
                 FREEZE_TIMER => browser::freeze_timer(),
                 COPY_TIMER => crate::privacy::collect_copy(),
+                RECOVERY_TIMER => crate::recovery::write(),
+                DOWNLOAD_POLL_TIMER => crate::privacy::check_downloads(),
                 _ => {}
             }
             return LRESULT(0);
@@ -488,7 +496,17 @@ unsafe extern "system" fn window_proc(
             });
         }
         WM_CLOSE => {
-            browser::shutdown();
+            if crate::privacy::may_close() {
+                browser::shutdown();
+            }
+            return LRESULT(0);
+        }
+        // Windows is ending: no question about running downloads holds it up.
+        WM_QUERYENDSESSION => return LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                crate::session_ending();
+            }
             return LRESULT(0);
         }
         WM_DESTROY => {
@@ -498,4 +516,45 @@ unsafe extern "system" fn window_proc(
         _ => {}
     }
     DefWindowProcW(hwnd, message, wparam, lparam)
+}
+
+/// Whether Windows is set to light colours for apps (Settings → Personalization →
+/// Colors). Dark when it cannot be read.
+pub fn apps_use_light_theme() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let mut value = 0u32;
+    let mut size = 4u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut std::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    result.is_ok() && value == 1
+}
+
+/// Draws all of Fermata's windows again (the main window with the toolbar and lists,
+/// the link preview, picture in picture).
+pub fn redraw_all() {
+    use windows::Win32::Graphics::Gdi::{
+        RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    unsafe extern "system" fn redraw(hwnd: HWND, _: LPARAM) -> windows::core::BOOL {
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
+        );
+        true.into()
+    }
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(redraw), LPARAM(0));
+    }
 }

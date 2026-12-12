@@ -62,6 +62,14 @@ abandoned profiles are removed before a later session starts.
   SmartScreen lookups too. Built-in components such as the tracking prevention lists
   ship with WebView2 and update with it. Measured: opening a page contacts only that
   page's servers (and the DNS resolver below).
+- "Play DRM-protected media (Widevine)" (Pages) is off by default, as in LibreWolf:
+  the Widevine module is Google's closed-source code, and sites can tell it is there.
+  Off, Spotify and most streaming sites will not play (Windows' own PlayReady still
+  works where a site offers it). On, the engine's component updater runs again,
+  because it is what registers the Widevine module WebView2 ships; it is pointed at
+  an address on this PC where nothing listens, so it still never reaches an update
+  server. The module runs in a sandboxed process of its own, only while a site plays
+  protected media.
 - DNS lookups are encrypted and go to Quad9 (`dns.quad9.net`, a non-profit that keeps
   no IP addresses) instead of the network's resolver, so the network provider does
   not see which sites are looked up. There is no fallback to unencrypted DNS. With
@@ -144,6 +152,10 @@ abandoned profiles are removed before a later session starts.
 - Bookmarks are kept in `bookmarks.txt` next to `preferences.json`, as plain text
   (address and title). The downloads list (`Ctrl+J`) is kept only in memory, like
   the history.
+- So a crash does not lose the open tabs, their addresses and titles (not isolated
+  tabs') are kept in `tabs.txt` in the temporary session profile, which closing
+  Fermata deletes with the rest of it. After a crash, the next start reads it, offers
+  the tabs back and deletes the old profile.
 - **Set as default browser…** writes the entries Windows needs for a browser under
   `HKEY_CURRENT_USER` (`Software\Classes\FermataURL`,
   `Software\Clients\StartMenuInternet\Fermata` and a `Fermata` value in
@@ -185,13 +197,6 @@ abandoned profiles are removed before a later session starts.
   one-line listener runs in a separate script world the page cannot see or reach; it
   holds only the previous address and acts only when the page has no history of its
   own.
-- **Answer age checks as an adult** (Pages, off by default): age gates that only ask
-  visitors to declare their age (a "Yes, I'm 18" button or a birth-date form) are
-  answered with 1 January 2000, and an empty country list in them with the United
-  States. Mature-content notices such as Twitch's ("Start Watching") are accepted
-  too. Sign-up forms and gates that need an account or an ID check are left alone.
-  It is off by default because answering declares whoever uses Fermata an adult; it
-  applies to tabs opened after it changes.
 - Every site is asked for US English (`Accept-Language: en-US`), the most common
   setting, whatever language Windows uses.
 - Permissions chosen in the settings menu ("Refuse without asking") are refused
@@ -205,8 +210,8 @@ abandoned profiles are removed before a later session starts.
   are mostly used to fingerprint); camera, microphone, files and several downloads
   at once are asked for. With clipboard reading refused a page's own "Paste" button
   does nothing; `Ctrl+V` still works.
-- Copies are cleared from the clipboard after 10 seconds, as KeePassXC does with
-  passwords, and when Fermata closes, unless something else was copied since. That
+- "Clear copies after 10 seconds" (Privacy, off by default) clears copies from the
+  clipboard after 10 seconds, as KeePassXC does with passwords, and when Fermata closes, unless something else was copied since. That
   covers addresses copied from the address bar and text copied in pages (`Ctrl+C`,
   right-click Copy and sites' own "Copy" buttons).
 - Copies are kept out of Windows' clipboard history (`Win+V`), cloud clipboard sync
@@ -271,8 +276,10 @@ per site and deletes when Fermata closes.
 
 Deleting files cannot guarantee forensic erasure on every filesystem. A hostile
 operating system, compromised WebView2 runtime, screen capture, malware, or an
-untimely crash is outside the app boundary. The next launch removes stale profiles
-but cannot prove physical-media erasure.
+untimely crash is outside the app boundary. When Windows signs out, restarts or shuts
+down, Fermata closes as usual and removes its profile before it is ended (it then
+does not offer the tabs again, as after any normal close). The next launch removes
+stale profiles but cannot prove physical-media erasure.
 
 ## Reporting a vulnerability
 

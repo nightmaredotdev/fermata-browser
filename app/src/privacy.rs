@@ -35,11 +35,12 @@ const TYPED_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/typed.js"));
 /// The isolated world `copy.js` and `typed.js` run in, out of the page's sight.
 const COPY_WORLD: &str = "fermata-copy";
 
-pub fn create_session_directory() -> Result<(PathBuf, File), String> {
+/// Also returns the tab list the newest profile left by a crash holds (see `recovery`).
+pub fn create_session_directory() -> Result<(PathBuf, File, Option<String>), String> {
     let root = std::env::temp_dir().join("fermata-sessions");
     fs::create_dir_all(&root)
         .map_err(|error| format!("Could not create the temporary session root: {error}"))?;
-    remove_stale_sessions(&root);
+    let left = remove_stale_sessions(&root);
     // Profiles left by a crash under Fermata's old name, Still.
     let old = std::env::temp_dir().join("still-browser-sessions");
     remove_stale_sessions(&old);
@@ -61,13 +62,16 @@ pub fn create_session_directory() -> Result<(PathBuf, File), String> {
         .map_err(|error| format!("Could not create the session lock: {error}"))?;
     lock.try_lock()
         .map_err(|error| format!("Could not lock the temporary browser profile: {error}"))?;
-    Ok((session, lock))
+    Ok((session, lock, left))
 }
 
-fn remove_stale_sessions(root: &Path) {
+/// Deletes the profiles no running Fermata holds; returns the tab list of the newest
+/// that has one.
+fn remove_stale_sessions(root: &Path) -> Option<String> {
     let Ok(entries) = fs::read_dir(root) else {
-        return;
+        return None;
     };
+    let mut newest: Option<(u128, String)> = None;
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() && entry.file_name().to_string_lossy().starts_with("session-") {
@@ -84,10 +88,24 @@ fn remove_stale_sessions(root: &Path) {
             if lock.try_lock().is_ok() {
                 let _ = lock.unlock();
                 drop(lock);
+                // Named `session-<process>-<milliseconds>`.
+                let stamp = entry
+                    .file_name()
+                    .to_string_lossy()
+                    .rsplit('-')
+                    .next()
+                    .and_then(|stamp| stamp.parse().ok())
+                    .unwrap_or(0);
+                if let Some(list) = crate::recovery::read(&path) {
+                    if newest.as_ref().is_none_or(|(newer, _)| stamp > *newer) {
+                        newest = Some((stamp, list));
+                    }
+                }
                 let _ = fs::remove_dir_all(path);
             }
         }
     }
+    newest.map(|(_, list)| list)
 }
 
 /// Deletes the profile once WebView2 has exited and released it.
@@ -1629,6 +1647,36 @@ const AUTO_ATTACH: &str = r#"{"autoAttach":true,"waitForDebuggerOnStart":true,"f
 
 /// Reads the brand list on a loaded HTTPS page if it is not known yet, then applies it
 /// to every live tab and saves it.
+/// On a page of this PC or the home network, while the self-hosted engine's address is
+/// still to be found: SearXNG says what it is in its pages (`<meta name="generator"
+/// content="searxng/…">`), and that page's address becomes the self-hosted one.
+fn detect_searxng(core: &ICoreWebView2) {
+    let Some(url) = source(core) else {
+        return;
+    };
+    let local = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(browser::is_local_host);
+    if !local || !browser::self_hosted_unknown() {
+        return;
+    }
+    let page = url.to_string();
+    // Through the DevTools protocol, like `run_script`: not as a user action.
+    let check = serde_json::json!({
+        "expression": "document.querySelector('meta[name=generator]')?.content",
+        "returnByValue": true,
+        "userGesture": false,
+    });
+    devtools(core, "Runtime.evaluate", check, move |_, reply| {
+        let generator = reply
+            .as_ref()
+            .and_then(|reply| reply["result"]["value"].as_str())
+            .unwrap_or_default();
+        if generator.starts_with("searxng/") {
+            browser::searxng_found(&page);
+        }
+    });
+}
+
 fn read_brands(core: &ICoreWebView2) {
     if source(core).is_none_or(|url| url.scheme() != "https") {
         return;
@@ -1683,16 +1731,23 @@ fn read_brands(core: &ICoreWebView2) {
     }
 }
 
-/// Sites are told Fermata is dark (`prefers-color-scheme`), like its toolbar. Only sites
+/// Sites are told the theme's light or dark (`prefers-color-scheme`), like the toolbar:
+/// the one chosen, or Windows' setting for apps, followed when it changes. Only sites
 /// with their own light and dark designs change; others look as their authors made
-/// them. To test a site's light design, use the developer tools' Rendering panel.
-fn set_color_scheme(core: &ICoreWebView2) {
+/// them.
+pub fn set_color_scheme(core: &ICoreWebView2) {
+    use crate::customization::Theme;
+    let scheme = match state::with(|browser| browser.config.theme).unwrap_or_default() {
+        Theme::Windows => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+        Theme::Light => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        Theme::Dark => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+    };
     unsafe {
         if let Ok(profile) = core
             .cast::<ICoreWebView2_13>()
             .and_then(|core| core.Profile())
         {
-            let _ = profile.SetPreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK);
+            let _ = profile.SetPreferredColorScheme(scheme);
         }
     }
 }
@@ -1704,12 +1759,127 @@ struct Asking {
     deferral: ICoreWebView2Deferral,
     name: String,
     from: String,
+    /// The file's address, to recognise the engine resuming it (see `ACCEPTED`).
+    uri: String,
     size: i64,
     runnable: bool,
 }
 
+/// How often, and for how long after its last try, an accepted download may start
+/// again without asking: the engine resumes one that broke off up to five times, each
+/// as a new download.
+const RESUMES: u8 = 5;
+const RESUME_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
 thread_local! {
+    /// Downloads the user accepted: address, last try, tries since.
+    static ACCEPTED: RefCell<Vec<(String, std::time::Instant, u8)>> =
+        const { RefCell::new(Vec::new()) };
+    /// A download question is open (its dialog runs the message loop, so the timer can
+    /// fire again inside it).
+    static ASKING_NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ASKING: RefCell<Vec<Asking>> = const { RefCell::new(Vec::new()) };
+    static SAVING: RefCell<Vec<Saving>> = const { RefCell::new(Vec::new()) };
+    /// Views of closed tabs whose downloads still save, by tab.
+    static KEPT_FOR_DOWNLOADS: RefCell<Vec<(u64, View)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keeps the view of a closed tab, hidden, while its downloads save: the engine stops
+/// reporting a download once the view that started it closes.
+pub fn keep_for_downloads(tab: u64, view: View) {
+    unsafe {
+        let _ = view.controller.SetIsVisible(false);
+    }
+    KEPT_FOR_DOWNLOADS.with(|kept| kept.borrow_mut().push((tab, view)));
+}
+
+/// A download saving now.
+struct Saving {
+    tab: u64,
+    /// Where it goes once complete; `part` while it saves.
+    path: String,
+    part: String,
+    name: String,
+    operation: ICoreWebView2DownloadOperation,
+}
+
+/// How many downloads are saving now.
+pub fn downloads_saving() -> usize {
+    SAVING.with(|saving| saving.borrow().len())
+}
+
+/// Stops the download saving to `path`; the engine deletes what it saved so far.
+pub fn cancel_download(path: &str) {
+    let operation = SAVING.with(|saving| {
+        saving
+            .borrow()
+            .iter()
+            .find(|saving| saving.path == path)
+            .map(|saving| saving.operation.clone())
+    });
+    if let Some(operation) = operation {
+        unsafe {
+            let _ = operation.Cancel();
+        }
+    }
+}
+
+/// Asks before closing while downloads are saving, as closing cancels them.
+pub fn may_close() -> bool {
+    let count = downloads_saving();
+    if count == 0 {
+        return true;
+    }
+    let text = if count == 1 {
+        "A download is still saving. Close Fermata and cancel it?".to_owned()
+    } else {
+        format!("{count} downloads are still saving. Close Fermata and cancel them?")
+    };
+    let answer = unsafe {
+        MessageBoxW(
+            Some(crate::window::hwnd()),
+            &HSTRING::from(text),
+            w!("Fermata"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES
+}
+
+/// Why a download stopped, in a few words; empty for a cancel.
+fn interrupt_reason(operation: &ICoreWebView2DownloadOperation) -> &'static str {
+    let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+    unsafe {
+        let _ = operation.InterruptReason(&mut reason);
+    }
+    match reason {
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN => "",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => "disk full",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED => "no access to the folder",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG => "file name too long",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE => "file too large",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED => {
+            "blocked by a virus scan"
+        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY => "blocked by policy",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED => "connection lost",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT => "connection timed out",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN => "server unreachable",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN => "refused by the site",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM => "certificate problem",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNEXPECTED_RESPONSE
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT => "server error",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_DOWNLOAD_PROCESS_CRASHED => "engine crashed",
+        _ => "error",
+    }
 }
 
 /// Files that run code when opened: programs, scripts, installers, shortcuts and disk
@@ -1761,6 +1931,39 @@ fn is_runnable(name: &str) -> bool {
         })
 }
 
+/// Gives a finished download its name: `path`, or `name (2).ext` and so on if a file
+/// took that name meanwhile. Returns the path it has.
+fn finish_part(part: &str, path: &str) -> Option<String> {
+    let wanted = Path::new(path);
+    let stem = wanted.file_stem()?.to_string_lossy().into_owned();
+    let extension = wanted
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default();
+    let folder = wanted.parent()?;
+    (1..100).find_map(|number| {
+        let target = if number == 1 {
+            wanted.to_path_buf()
+        } else {
+            folder.join(format!("{stem} ({number}){extension}"))
+        };
+        // Never over an existing file.
+        if target.exists() {
+            return None;
+        }
+        fs::rename(part, &target)
+            .ok()
+            .map(|()| target.to_string_lossy().into_owned())
+    })
+}
+
+fn download_file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into())
+}
+
 fn download_name(args: &ICoreWebView2DownloadStartingEventArgs) -> String {
     let path = read_text(|raw| unsafe { args.ResultFilePath(raw) }).unwrap_or_default();
     Path::new(&path)
@@ -1769,7 +1972,7 @@ fn download_name(args: &ICoreWebView2DownloadStartingEventArgs) -> String {
         .unwrap_or_else(|| "file".into())
 }
 
-fn size_text(bytes: i64) -> Option<String> {
+pub fn size_text(bytes: i64) -> Option<String> {
     let bytes = u64::try_from(bytes).ok().filter(|bytes| *bytes > 0)?;
     let units = [("GB", 1u64 << 30), ("MB", 1 << 20), ("KB", 1 << 10)];
     Some(match units.iter().find(|(_, size)| bytes >= *size) {
@@ -1782,11 +1985,48 @@ fn size_text(bytes: i64) -> Option<String> {
     })
 }
 
-/// Asks about the waiting downloads, one at a time.
+/// Whether a download is the engine resuming one the user accepted (counted).
+fn resumes_accepted(uri: &str) -> bool {
+    !uri.is_empty()
+        && ACCEPTED.with(|accepted| {
+            let mut accepted = accepted.borrow_mut();
+            let Some(entry) = accepted.iter_mut().find(|(address, at, tries)| {
+                address == uri && at.elapsed() < RESUME_WITHIN && *tries < RESUMES
+            }) else {
+                return false;
+            };
+            entry.1 = std::time::Instant::now();
+            entry.2 += 1;
+            true
+        })
+}
+
+/// Asks about the waiting downloads, one at a time; ones arriving meanwhile wait for
+/// the open question.
 pub fn ask_downloads() {
     crate::window::kill_timer(crate::window::DOWNLOAD_TIMER);
-    let waiting = ASKING.with(|asking| std::mem::take(&mut *asking.borrow_mut()));
+    if ASKING_NOW.replace(true) {
+        return;
+    }
+    loop {
+        let waiting = ASKING.with(|asking| std::mem::take(&mut *asking.borrow_mut()));
+        if waiting.is_empty() {
+            break;
+        }
+        ask_each(waiting);
+    }
+    ASKING_NOW.set(false);
+}
+
+fn ask_each(waiting: Vec<Asking>) {
     for download in waiting {
+        if resumes_accepted(&download.uri) {
+            let _ = start_download(download.tab, &download.args);
+            unsafe {
+                let _ = download.deferral.Complete();
+            }
+            continue;
+        }
         let mut text = format!("Save \u{201c}{}\u{201d}", download.name);
         if !download.from.is_empty() {
             text.push_str(&format!(" from {}", download.from));
@@ -1812,6 +2052,11 @@ pub fn ask_downloads() {
             )
         };
         if answer == IDYES {
+            ACCEPTED.with(|accepted| {
+                let mut accepted = accepted.borrow_mut();
+                accepted.retain(|(_, at, _)| at.elapsed() < RESUME_WITHIN);
+                accepted.push((download.uri.clone(), std::time::Instant::now(), 0));
+            });
             let _ = start_download(download.tab, &download.args);
         } else {
             unsafe {
@@ -1832,30 +2077,126 @@ fn start_download(
 ) -> windows::core::Result<()> {
     let path = read_text(|raw| unsafe { args.ResultFilePath(raw) }).unwrap_or_default();
     let name = download_name(args);
+    // Saved as `name.part` until complete, so an unfinished file is never taken for
+    // the real one; the engine deletes it if the download is cancelled.
+    let part = format!("{path}.part");
+    unsafe { args.SetResultFilePath(&HSTRING::from(part.as_str()))? };
     browser::download_started(tab, &name);
     crate::lists::download_started(&path, &name);
     let operation = unsafe { args.DownloadOperation()? };
-    let mut state_token = 0;
+    SAVING.with(|saving| {
+        saving.borrow_mut().push(Saving {
+            tab,
+            path: path.clone(),
+            part,
+            name,
+            operation: operation.clone(),
+        });
+    });
+    // Checked on a timer as well as on its events: the events stop when the tab that
+    // started it closes, while the download goes on.
+    crate::window::set_timer(crate::window::DOWNLOAD_POLL_TIMER, 500);
+    let mut token = 0;
     unsafe {
         operation.add_StateChanged(
-            &StateChangedEventHandler::create(Box::new(move |sender, _| {
-                let Some(sender) = sender else {
-                    return Ok(());
-                };
-                let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                sender.State(&mut state)?;
-                if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
-                    let saved = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
-                    if saved {
-                        forget_download_origin(&path);
-                    }
-                    browser::download_finished(tab, &name, saved);
-                    crate::lists::download_finished(&path, saved);
-                }
+            &StateChangedEventHandler::create(Box::new(move |_, _| {
+                check_downloads();
                 Ok(())
             })),
-            &mut state_token,
+            &mut token,
         )
+    }
+}
+
+/// Shows how far each saving download got, and finishes those that ended (on
+/// `DOWNLOAD_POLL_TIMER` and their events).
+pub fn check_downloads() {
+    let ended: Vec<(Saving, COREWEBVIEW2_DOWNLOAD_STATE)> = SAVING.with(|saving| {
+        let mut saving = saving.borrow_mut();
+        let mut ended = Vec::new();
+        let mut index = 0;
+        while index < saving.len() {
+            let download = &saving[index];
+            let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+            let (mut received, mut total) = (0, 0);
+            unsafe {
+                let _ = download.operation.State(&mut state);
+                let _ = download.operation.BytesReceived(&mut received);
+                let _ = download.operation.TotalBytesToReceive(&mut total);
+            }
+            if state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                crate::lists::download_progress(&download.path, received, total);
+                index += 1;
+            } else {
+                ended.push((saving.remove(index), state));
+            }
+        }
+        if saving.is_empty() {
+            crate::window::kill_timer(crate::window::DOWNLOAD_POLL_TIMER);
+        }
+        ended
+    });
+    for (download, state) in ended {
+        let Saving {
+            tab,
+            path,
+            part,
+            mut name,
+            operation,
+        } = download;
+        let mut saved = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+        let mut reason = if saved {
+            ""
+        } else {
+            interrupt_reason(&operation)
+        };
+        let mut saved_as = path.clone();
+        if saved {
+            match finish_part(&part, &path) {
+                Some(done) => {
+                    forget_download_origin(&done);
+                    name = download_file_name(&done);
+                    saved_as = done;
+                }
+                None => {
+                    saved = false;
+                    reason = "could not rename it";
+                }
+            }
+        } else {
+            // A download that broke off leaves its part; it cannot be resumed.
+            let _ = fs::remove_file(&part);
+        }
+        browser::download_finished(tab, &name, saved, reason);
+        crate::lists::download_finished(&path, saved, reason, &saved_as);
+    }
+    // Views kept only for downloads that ended close now.
+    let done: Vec<View> = KEPT_FOR_DOWNLOADS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let saving: Vec<u64> = SAVING.with(|saving| {
+            saving
+                .borrow()
+                .iter()
+                .map(|download| download.tab)
+                .collect()
+        });
+        let mut done = Vec::new();
+        kept.retain(|(tab, view)| {
+            let keep = saving.contains(tab);
+            if !keep {
+                done.push(view.clone());
+            }
+            keep
+        });
+        done
+    });
+    for view in &done {
+        unsafe {
+            let _ = view.controller.Close();
+        }
+    }
+    if downloads_saving() == 0 {
+        browser::downloads_ended();
     }
 }
 
@@ -1991,7 +2332,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         // What a new view shows before its page paints, so it never flashes white. Once
         // a page has loaded, white, as in other browsers: a page that paints no
         // background of its own expects white behind its text. Sites with a dark theme
-        // use it (they are told Fermata is dark) and paint it themselves.
+        // use it (when Windows is dark, see `set_color_scheme`) and paint it themselves.
         if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
             let _ = controller2.SetDefaultBackgroundColor(background);
             let core2: ICoreWebView2_2 = core.cast()?;
@@ -2043,16 +2384,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         profile6.SetIsPasswordAutosaveEnabled(false)?;
         profile6.SetIsGeneralAutofillEnabled(false)?;
 
-        // Age gates are answered only with the setting on (see consent.js).
-        let age_gates =
-            state::with(|browser| browser.config.privacy.answer_age_gates).unwrap_or(false);
-        add_script(
-            core,
-            &CONSENT_SCRIPT.replace(
-                "FERMATA_AGE_GATES",
-                if age_gates { "true" } else { "false" },
-            ),
-        )?;
+        add_script(core, CONSENT_SCRIPT)?;
         // YouTube opens straight in its dark theme (see youtube.js).
         add_script(core, YOUTUBE_SCRIPT)?;
         // The player's previous, next and seeking (see media.js).
@@ -2162,6 +2494,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                     if success.as_bool() {
                         browser::page_loaded(tab, &sender);
                         read_brands(&sender);
+                        detect_searxng(&sender);
                         if let Some(url) = source(&sender) {
                             let site = crate::site::site_of(&url);
                             if crate::keep::is_kept(&site) {
@@ -2441,6 +2774,11 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                     .or_else(|| sender.as_ref().and_then(source))
                     .and_then(|url| url.host_str().map(str::to_owned))
                     .unwrap_or_default();
+                let uri = read_text(|raw| operation.Uri(raw)).unwrap_or_default();
+                // The engine resuming a download the user accepted: no new question.
+                if resumes_accepted(&uri) {
+                    return start_download(tab, &args);
+                }
                 let mut size = 0;
                 let _ = operation.TotalBytesToReceive(&mut size);
                 let deferral = args.GetDeferral()?;
@@ -2451,6 +2789,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                         deferral,
                         name,
                         from,
+                        uri,
                         size,
                         runnable,
                     });
