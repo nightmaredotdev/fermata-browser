@@ -702,6 +702,17 @@ fn picture_in_picture(id: Option<u64>) -> Result<(), String> {
 
 /// Moves the tab in the picture-in-picture window back into the main window, hidden
 /// until it is shown there, and closes the picture-in-picture window.
+/// Puts the picture-in-picture tab back on the strip without showing it (dragged back
+/// over the strip: it was placed, not chosen).
+pub fn return_from_pip(id: u64) {
+    if pip_tab() != Some(id) {
+        return;
+    }
+    bring_back(id);
+    sync_views();
+    after_change();
+}
+
 fn bring_back(id: u64) {
     let view = state::with(|browser| {
         if browser.pip != Some(id) {
