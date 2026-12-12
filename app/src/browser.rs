@@ -23,6 +23,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use windows::Win32::Foundation::{E_POINTER, RECT};
 
 const SLEEP_AFTER: Duration = Duration::from_secs(60);
+/// How many background pages over the live-tab limit may wait, frozen, for
+/// `SLEEP_AFTER` before sleeping; beyond that the oldest sleeps at once. Leaving a tab
+/// so does not close its page right away (what was being done there survives a quick
+/// look at another tab), while memory stays bounded.
+const WAITING_MAX: usize = 3;
 const PRESSURE_CHECK_EVERY: Duration = Duration::from_secs(15);
 const MAX_CLOSED: usize = 10;
 const PAUSE_MEDIA_SCRIPT: &str =
@@ -627,6 +632,7 @@ fn keep_glance(id: u64) {
                 tab.shown = false;
             }
         });
+        privacy::check_hidden(&view.core, id);
     }
     glance::close();
 }
@@ -735,6 +741,7 @@ fn bring_back(id: u64) {
                 tab.shown = false;
             }
         });
+        privacy::check_hidden(&view.core, id);
     }
     pip::close();
 }
@@ -823,7 +830,12 @@ fn open_tab(url: &str, opener: Option<u64>) -> Result<u64, String> {
 }
 
 fn insert_tab(browser: &mut Browser, url: &str, opener: Option<u64>) -> u64 {
+    let now = Instant::now();
     for tab in &mut browser.tabs {
+        // The tab left counts as idle from now (see `activate`).
+        if tab.active {
+            tab.last_active = now;
+        }
         tab.active = false;
     }
     let id = browser.next_id;
@@ -871,6 +883,8 @@ fn request_view(id: u64, popup: Option<Popup>) {
         browser.next_id += 1;
         let tab = browser.tab(id)?;
         tab.view = ViewState::Pending(token);
+        // A sleeping tab's page goes back to where it was scrolled (see `page_loaded`).
+        tab.restore = tab.scroll.take();
         Some(token)
     })
     .flatten();
@@ -1747,16 +1761,20 @@ fn sync_views() {
                         // The engine resumes a suspended page when it is shown.
                         tab.frozen = false;
                     }
-                    (view, want, playing)
+                    // Until checked once hidden (see `privacy::check_hidden`), a page
+                    // counts as holding typed text, so it is not put to sleep before
+                    // the answer.
+                    tab.typed = true;
+                    (tab.id, view, want, playing)
                 })
             })
             .collect::<Vec<_>>()
     })
     .unwrap_or_default();
-    if changes.iter().any(|(_, show, _)| !show) {
+    if changes.iter().any(|(_, _, show, _)| !show) {
         arm_freeze();
     }
-    for (view, show, playing) in changes {
+    for (id, view, show, playing) in changes {
         unsafe {
             if show {
                 set_memory_target(&view, false);
@@ -1769,6 +1787,7 @@ fn sync_views() {
                 privacy::run_script(&view.core, PAUSE_ANIMATIONS_SCRIPT);
                 let _ = view.controller.SetIsVisible(false);
                 set_memory_target(&view, true);
+                privacy::check_hidden(&view.core, id);
             }
         }
     }
@@ -1960,13 +1979,19 @@ fn activate(id: u64) -> Result<(), String> {
     let switched = state::with(|browser| {
         let index = browser.tabs.iter().position(|tab| tab.id == id)?;
         let was_active = browser.tabs[index].active;
+        let now = Instant::now();
         for tab in &mut browser.tabs {
+            // A tab's idle time counts from when it was left, not from when it was
+            // chosen, so a tab looked at for a while is not put to sleep on leaving.
+            if tab.active {
+                tab.last_active = now;
+            }
             tab.active = false;
         }
         let tab = &mut browser.tabs[index];
         tab.active = true;
         tab.unseen = false;
-        tab.last_active = Instant::now();
+        tab.last_active = now;
         Some(!was_active)
     })
     .flatten()
@@ -2121,6 +2146,8 @@ fn navigate(id: u64, input: &str) -> Result<(), String> {
         tab.loading = true;
         // A new address chosen in Fermata: what the old page went through is forgotten.
         tab.passed.clear();
+        tab.scroll = None;
+        tab.restore = None;
         Some((tab.live_view(), tab.has_view()))
     })
     .flatten()
@@ -2145,7 +2172,7 @@ fn navigate(id: u64, input: &str) -> Result<(), String> {
 /// Puts background tabs to sleep: those over the live limit, those idle for
 /// `SLEEP_AFTER`, and the oldest one while memory is low. Returns whether any slept.
 fn sleep_pass() -> bool {
-    let views = state::with(|browser| {
+    let (views, kept) = state::with(|browser| {
         let max_live = browser.config.performance.max_live_tabs;
         let mut candidates = browser
             .tabs
@@ -2153,8 +2180,22 @@ fn sleep_pass() -> bool {
             .filter(|tab| can_sleep(browser, tab))
             .map(|tab| (tab.id, idle_since(tab)))
             .collect::<Vec<_>>();
+        // Hidden pages kept for their typed text, counted while memory is low and
+        // nothing else can sleep (see `low_memory_notice`).
+        let typed_kept = || {
+            browser
+                .tabs
+                .iter()
+                .filter(|tab| tab.typed && !tab.shown && tab.has_view())
+                .count()
+        };
         if candidates.is_empty() {
-            return Vec::new();
+            let kept = if memory::is_under_pressure() {
+                typed_kept()
+            } else {
+                0
+            };
+            return (Vec::new(), kept);
         }
         candidates.sort_by_key(|(_, last_active)| *last_active);
         // The active tab counts even while its view is still being made, and the two
@@ -2183,7 +2224,7 @@ fn sleep_pass() -> bool {
             .iter()
             .enumerate()
             .filter(|(index, (_, last_active))| {
-                *index < overflow
+                *index < overflow.saturating_sub(WAITING_MAX)
                     || (pressure && *index == 0)
                     || now.duration_since(*last_active) >= SLEEP_AFTER
             })
@@ -2209,9 +2250,10 @@ fn sleep_pass() -> bool {
                 tab.paused = false;
             }
         }
-        views
+        (views, 0)
     })
     .unwrap_or_default();
+    low_memory_notice(kept);
 
     for (id, view) in &views {
         // The page may have moved on from the address the tab last recorded.
@@ -2223,6 +2265,62 @@ fn sleep_pass() -> bool {
     !views.is_empty()
 }
 
+/// What a hidden tab's page answered (see `privacy::check_hidden`): whether it holds
+/// text the user typed (such a page is never put to sleep while hidden), and where it
+/// is scrolled.
+pub fn hidden(id: u64, typed: bool, scroll: Option<(String, f64, f64)>) {
+    let changed = state::with(|browser| {
+        let tab = browser
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == id && !tab.shown)?;
+        let changed = tab.typed != typed;
+        tab.typed = typed;
+        tab.scroll = scroll;
+        Some(changed)
+    })
+    .flatten()
+    .unwrap_or(false);
+    if changed {
+        arm_sleep_timer();
+    }
+}
+
+/// A tab's page finished loading. A page woken from sleep scrolls back to where it was
+/// left, if it is still the same address.
+pub fn page_loaded(id: u64, core: &ICoreWebView2) {
+    let restore = state::with(|browser| browser.tab(id)?.restore.take()).flatten();
+    if let Some((address, x, y)) = restore {
+        if privacy::source(core).is_some_and(|url| url.as_str() == address) {
+            privacy::restore_scroll(core, x, y);
+        }
+    }
+}
+
+thread_local! {
+    /// The low-memory notice was shown, and memory has not recovered since.
+    static LOW_MEMORY_NOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While Windows reports low memory and the only background pages left to close hold
+/// typed text, says so once, so high memory use is not a mystery. Shown again only
+/// after memory has recovered in between.
+fn low_memory_notice(kept: usize) {
+    if !memory::is_under_pressure() {
+        LOW_MEMORY_NOTED.set(false);
+        return;
+    }
+    if kept == 0 || LOW_MEMORY_NOTED.get() {
+        return;
+    }
+    LOW_MEMORY_NOTED.set(true);
+    toolbar::toast(&if kept == 1 {
+        "Low memory: 1 tab is kept open for text you typed.".into()
+    } else {
+        format!("Low memory: {kept} tabs are kept open for text you typed.")
+    });
+}
+
 /// Since when a background tab has been idle: since it was last active, or last played
 /// sound if that was later.
 fn idle_since(tab: &Tab) -> Instant {
@@ -2231,8 +2329,8 @@ fn idle_since(tab: &Tab) -> Instant {
 }
 
 /// Background tabs that may sleep: not on screen, awake, with a page, not downloading,
-/// not playing sound, not isolated (sleeping would empty its cookie jar), and not part
-/// of an open popup and its opener.
+/// not playing sound, not holding typed text, not isolated (sleeping would empty its
+/// cookie jar), and not part of an open popup and its opener.
 fn can_sleep(browser: &Browser, tab: &Tab) -> bool {
     !tab.active
         && !tab.unseen
@@ -2244,6 +2342,7 @@ fn can_sleep(browser: &Browser, tab: &Tab) -> bool {
         && tab.has_view()
         && !tab.is_empty()
         && tab.downloads == 0
+        && !tab.typed
         && tab.opener.is_none()
         && !browser
             .tabs
@@ -2260,7 +2359,16 @@ fn next_sleep_check() -> Option<Duration> {
             .iter()
             .filter(|tab| can_sleep(browser, tab))
             .map(idle_since)
-            .min()?;
+            .min();
+        // Pages kept for their typed text cannot sleep, but low memory is still
+        // watched for while they are (see `low_memory_notice`).
+        let Some(oldest) = oldest else {
+            return browser
+                .tabs
+                .iter()
+                .any(|tab| tab.typed && !tab.shown && tab.has_view())
+                .then_some(PRESSURE_CHECK_EVERY);
+        };
         Some(
             (oldest + SLEEP_AFTER)
                 .saturating_duration_since(Instant::now())

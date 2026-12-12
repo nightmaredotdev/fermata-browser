@@ -57,6 +57,16 @@ pub struct Tab {
     pub unseen: bool,
     /// Hidden and suspended by the engine (scripts and timers stopped) until shown.
     pub frozen: bool,
+    /// The page may hold text the user typed: set when it is shown, then answered by
+    /// the page once hidden (see `privacy::check_typed`). Such a page is never put to
+    /// sleep while hidden.
+    pub typed: bool,
+    /// Where the page was scrolled when last hidden (its address, x, y), so a page
+    /// woken from sleep opens where it was left.
+    pub scroll: Option<(String, f64, f64)>,
+    /// Set when a view is made for a sleeping tab: the scroll position to go back to
+    /// once its page has loaded.
+    pub restore: Option<(String, f64, f64)>,
     /// Sites the tab's page went through since an address was last chosen in Fermata
     /// (redirects, sign-in pages on another site): they count as open, so forgetting
     /// closed sites does not end a sign-in halfway (see `privacy::open_sites`).
@@ -87,6 +97,9 @@ impl Tab {
             jar: None,
             unseen: false,
             frozen: false,
+            typed: false,
+            scroll: None,
+            restore: None,
             passed: Vec::new(),
             trail: Vec::new(),
         }

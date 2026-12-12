@@ -13,7 +13,7 @@
     }
     return set.call(this, action, handler);
   };
-  addEventListener('STILL_MEDIA_EVENT', (event) => {
+  addEventListener('FERMATA_MEDIA_EVENT', (event) => {
     const ask = event.detail;
     const handler = ask.run && handlers.get(ask.run);
     if (handler) {

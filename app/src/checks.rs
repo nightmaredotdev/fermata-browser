@@ -73,7 +73,7 @@ fn every_view_is_hardened_before_use() {
         "SetIsPasswordAutosaveEnabled(false)",
         "SetIsGeneralAutofillEnabled(false)",
         "TRACKING_PREVENTION_LEVEL_STRICT",
-        "add_script(core, CONSENT_SCRIPT)",
+        "&CONSENT_SCRIPT.replace(",
         "COREWEBVIEW2_PERMISSION_STATE_DENY",
         "browser::shortcut(",
     ] {
@@ -85,6 +85,21 @@ fn every_view_is_hardened_before_use() {
         BROWSER.contains("if let Err(error) = privacy::harden("),
         "a view that could not be hardened must be closed, not shown"
     );
+}
+
+#[test]
+fn age_gates_are_answered_only_when_asked() {
+    // Answering declares the user an adult, so it is never the default.
+    assert!(
+        !crate::customization::CustomizationConfig::default()
+            .privacy
+            .answer_age_gates
+    );
+    // Every answer is behind the setting (see consent.js).
+    let consent = include_str!("consent.js");
+    assert!(consent.contains("let ageDone = !answerAges;"));
+    assert!(consent.contains("ageDone = !answerAges;\n"));
+    assert!(!consent.contains("ageDone = false"));
 }
 
 #[test]

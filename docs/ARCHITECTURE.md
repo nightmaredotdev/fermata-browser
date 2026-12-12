@@ -97,10 +97,14 @@ start; changing it while a page is open restarts the engine and reopens the page
 
 ## Tab sleeping and memory pressure
 
-Inactive views are hidden and paused immediately. Rust closes views idle for one
-minute, the least recently used views above `maxLiveTabs`, and an inactive view when
-Windows reports high memory pressure. Reactivation creates a fresh view at the
-recorded URL; page state is not restored. The default `maxLiveTabs: 1` keeps only
+Inactive views are hidden and paused immediately, and frozen ten seconds later. Rust
+closes views one minute after their tab was left, the least recently left views more
+than three above `maxLiveTabs` at once, and an inactive view when Windows reports
+high memory pressure. A view whose page holds typed text (`typed.js`, asked through
+the engine's protocol when the view is hidden) is never closed while hidden; until
+it answers, it counts as holding some; the same answer carries the page's scroll
+position. Reactivation creates a fresh view at the recorded URL and scrolls it back
+once loaded (in the same isolated world); other page state is not restored. The default `maxLiveTabs: 1` keeps only
 the selected page resident. The tabs of a split (up to four) count as one: while any
 is active all stay live, and off screen they sleep together. A tab in the
 picture-in-picture window (`pip.rs`) stays live, does not count, and its view is

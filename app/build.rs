@@ -33,6 +33,7 @@ fn main() {
         "referrer.js",
         "media.js",
         "copy.js",
+        "typed.js",
     ] {
         let source = read(name);
         fs::write(

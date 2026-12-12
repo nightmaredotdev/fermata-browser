@@ -141,8 +141,10 @@
   // contain a reject-type word are inspected, and the watch ends ten seconds after the
   // page has loaded. A button's text can arrive after the button itself, so added
   // text is traced back to its button.
-  // Age gates that only ask visitors to declare their age are answered with a birth
-  // date of 1 January 2000, before they are drawn. Sign-up forms are left alone: the
+  // Only with the "Answer age checks as an adult" setting on (off by default; Fermata
+  // puts `true` or `false` in place of FERMATA_AGE_GATES): age gates that only ask
+  // visitors to declare their age are answered with a birth date of 1 January 2000,
+  // before they are drawn. Sign-up forms are left alone: the
   // gate has to talk about checking age, hold nothing but the date and its button, and
   // appear before the user has clicked or typed on the page.
   const AGE = /verify (your )?age|confirm (your )?age|age (verification|check|gate|restricted)|(over|at least|older than) (18|21)\b|\b(18|21) (years|or older|and over)|\b(18|21)\+|date of birth|birth ?date|legal (drinking )?age|enter your (birth|age)|when were you born|year of birth|adult (content|material|website|site)|adults only|(sexually )?explicit (content|material)|\bnsfw\b|intended for certain audiences|mature-rated|may not be appropriate for you to watch|\b(18|21) años\b|mayor de edad|fecha de nacimiento|naciste|año de nacimiento|verifica\w* (tu )?edad|contenido (para )?adultos/i;
@@ -221,7 +223,7 @@
   };
   // Hides a gate the moment it is found, then answers it once the page has loaded:
   // a gate drawn before the site's scripts have started only reloads the page when
-  // answered early (nhentai). A gate that is the whole page is replaced by the next
+  // answered early (seen on some sites). A gate that is the whole page is replaced by the next
   // one, so the page stays hidden until it goes.
   const answerWhenLoaded = (box, answer) => {
     let target = null;
@@ -267,7 +269,8 @@
     }
   };
   let ageSteps = 0;
-  let ageDone = false;
+  const answerAges = FERMATA_AGE_GATES;
+  let ageDone = !answerAges;
   // Pages a site switches to without loading (Twitch channels) cannot loop.
   let inPage = false;
   const answered = (target) => {
@@ -455,7 +458,7 @@
     acted = false;
     listenForUser();
     ageSteps = 0;
-    ageDone = false;
+    ageDone = !answerAges;
     ageLooks = 0;
     if (!watching) {
       watching = true;

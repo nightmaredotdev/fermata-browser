@@ -31,7 +31,8 @@ const YOUTUBE_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/youtube.js"
 const MEDIA_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/media.js"));
 const REFERRER_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/referrer.js"));
 const COPY_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/copy.js"));
-/// The isolated world `copy.js` runs in, out of the page's sight.
+const TYPED_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/typed.js"));
+/// The isolated world `copy.js` and `typed.js` run in, out of the page's sight.
 const COPY_WORLD: &str = "fermata-copy";
 
 pub fn create_session_directory() -> Result<(PathBuf, File), String> {
@@ -967,12 +968,150 @@ fn listen_for_back_button(core: &ICoreWebView2, tab: u64) {
 /// for it, which pages cannot notice; the runtime domain, which they can, stays off.
 fn catch_copies(core: &ICoreWebView2) {
     devtools(core, "Page.enable", serde_json::json!({}), |_, _| {});
-    let script = serde_json::json!({ "source": COPY_SCRIPT, "worldName": COPY_WORLD });
+    for source in [COPY_SCRIPT, TYPED_SCRIPT] {
+        let script = serde_json::json!({ "source": source, "worldName": COPY_WORLD });
+        devtools(
+            core,
+            "Page.addScriptToEvaluateOnNewDocument",
+            script,
+            |_, _| {},
+        );
+    }
+}
+
+/// The frames in a `Page.getFrameTree` reply (those at `frame`'s address, if given).
+fn frames_of(reply: Option<&serde_json::Value>, frame: Option<&str>) -> Vec<String> {
+    let mut frames = Vec::new();
+    let mut trees: Vec<&serde_json::Value> =
+        reply.iter().map(|reply| &reply["frameTree"]).collect();
+    while let Some(tree) = trees.pop() {
+        let at = tree["frame"]["url"].as_str();
+        if let (Some(id), true) = (tree["frame"]["id"].as_str(), frame.is_none() || at == frame) {
+            frames.push(id.to_owned());
+        }
+        trees.extend(tree["childFrames"].as_array().into_iter().flatten());
+    }
+    frames
+}
+
+/// What the frames of a page being hidden answered so far: how many are still to
+/// answer, whether any holds typed text, and the main frame's scroll position.
+type Answers = (usize, bool, Option<(f64, f64)>);
+
+/// Asks a page being hidden, in Fermata's isolated world of every frame, whether a field
+/// the user typed into still holds text (`typed.js`), and where the page is scrolled,
+/// and tells the tab. A frame that cannot answer counts as no typed text.
+pub fn check_hidden(core: &ICoreWebView2, tab: u64) {
+    use std::rc::Rc;
+    let address = source(core).map(|url| url.to_string());
     devtools(
         core,
-        "Page.addScriptToEvaluateOnNewDocument",
-        script,
-        |_, _| {},
+        "Page.getFrameTree",
+        serde_json::json!({}),
+        move |core, reply| {
+            // The main frame comes first.
+            let frames = frames_of(reply.as_ref(), None);
+            if frames.is_empty() {
+                browser::hidden(tab, false, None);
+                return;
+            }
+            // Frames still to answer, whether any has typed text, and the main frame's
+            // scroll position.
+            let answers = Rc::new(RefCell::new((frames.len(), false, None)));
+            let answer =
+                move |answers: &Rc<RefCell<Answers>>, typed: bool, scroll: Option<(f64, f64)>| {
+                    let mut answers = answers.borrow_mut();
+                    answers.0 -= 1;
+                    answers.1 |= typed;
+                    answers.2 = answers.2.or(scroll);
+                    if answers.0 == 0 {
+                        let scroll = answers
+                            .2
+                            .filter(|(x, y)| *x > 0.0 || *y > 0.0)
+                            .zip(address.clone())
+                            .map(|((x, y), address)| (address, x, y));
+                        browser::hidden(tab, answers.1, scroll);
+                    }
+                };
+            let answer = Rc::new(answer);
+            for (index, frame) in frames.into_iter().enumerate() {
+                let (answers, answer) = (answers.clone(), answer.clone());
+                let world = serde_json::json!({ "frameId": frame, "worldName": COPY_WORLD });
+                devtools(
+                    core,
+                    "Page.createIsolatedWorld",
+                    world,
+                    move |core, reply| {
+                        let Some(context) = reply
+                            .as_ref()
+                            .and_then(|reply| reply["executionContextId"].as_i64())
+                        else {
+                            return answer(&answers, false, None);
+                        };
+                        let ask = serde_json::json!({
+                            "contextId": context,
+                            "expression":
+                                "[typeof fermataHasTyped=='function'&&fermataHasTyped(),scrollX,scrollY]",
+                            "returnByValue": true,
+                            // Asking is not the user acting on the page.
+                            "userGesture": false,
+                        });
+                        devtools(core, "Runtime.evaluate", ask, move |_, reply| {
+                            let value = reply.as_ref().map(|reply| &reply["result"]["value"]);
+                            let typed = value.and_then(|value| value[0].as_bool()).unwrap_or(false);
+                            let scroll = value
+                                .filter(|_| index == 0)
+                                .and_then(|value| Some((value[1].as_f64()?, value[2].as_f64()?)));
+                            answer(&answers, typed, scroll);
+                        });
+                    },
+                );
+            }
+        },
+    );
+}
+
+/// Scrolls a page woken from sleep back to where it was. The page may still be adding
+/// content, so this is tried again for three seconds, until the page is there or the
+/// user scrolls, clicks or presses a key. It runs in Fermata's isolated world, out of
+/// the page's sight.
+pub fn restore_scroll(core: &ICoreWebView2, x: f64, y: f64) {
+    let expression = format!(
+        "(()=>{{const x={x},y={y},S=['wheel','keydown','pointerdown','touchstart'];let n=0,t;\
+         const stop=()=>{{clearInterval(t);for(const e of S)removeEventListener(e,stop,true)}};\
+         for(const e of S)addEventListener(e,stop,true);scrollTo(x,y);\
+         t=setInterval(()=>{{if(++n>=12||(Math.abs(scrollY-y)<2&&Math.abs(scrollX-x)<2))stop();\
+         else scrollTo(x,y)}},250)}})()"
+    );
+    devtools(
+        core,
+        "Page.getFrameTree",
+        serde_json::json!({}),
+        move |core, reply| {
+            let Some(frame) = frames_of(reply.as_ref(), None).into_iter().next() else {
+                return;
+            };
+            let world = serde_json::json!({ "frameId": frame, "worldName": COPY_WORLD });
+            devtools(
+                core,
+                "Page.createIsolatedWorld",
+                world,
+                move |core, reply| {
+                    let Some(context) = reply
+                        .as_ref()
+                        .and_then(|reply| reply["executionContextId"].as_i64())
+                    else {
+                        return;
+                    };
+                    let run = serde_json::json!({
+                        "contextId": context,
+                        "expression": expression,
+                        "userGesture": false,
+                    });
+                    devtools(core, "Runtime.evaluate", run, |_, _| {});
+                },
+            );
+        },
     );
 }
 
@@ -1017,19 +1156,7 @@ fn take_copy(core: &ICoreWebView2, frame: Option<String>, expression: &'static s
         "Page.getFrameTree",
         serde_json::json!({}),
         move |core, reply| {
-            let mut frames = Vec::new();
-            let mut trees: Vec<&serde_json::Value> =
-                reply.iter().map(|reply| &reply["frameTree"]).collect();
-            while let Some(tree) = trees.pop() {
-                let at = tree["frame"]["url"].as_str();
-                if let (Some(id), true) = (
-                    tree["frame"]["id"].as_str(),
-                    frame.is_none() || at == frame.as_deref(),
-                ) {
-                    frames.push(id.to_owned());
-                }
-                trees.extend(tree["childFrames"].as_array().into_iter().flatten());
-            }
+            let frames = frames_of(reply.as_ref(), frame.as_deref());
             for frame in frames {
                 let world = serde_json::json!({ "frameId": frame, "worldName": COPY_WORLD });
                 devtools(
@@ -1916,13 +2043,22 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         profile6.SetIsPasswordAutosaveEnabled(false)?;
         profile6.SetIsGeneralAutofillEnabled(false)?;
 
-        add_script(core, CONSENT_SCRIPT)?;
+        // Age gates are answered only with the setting on (see consent.js).
+        let age_gates =
+            state::with(|browser| browser.config.privacy.answer_age_gates).unwrap_or(false);
+        add_script(
+            core,
+            &CONSENT_SCRIPT.replace(
+                "FERMATA_AGE_GATES",
+                if age_gates { "true" } else { "false" },
+            ),
+        )?;
         // YouTube opens straight in its dark theme (see youtube.js).
         add_script(core, YOUTUBE_SCRIPT)?;
         // The player's previous, next and seeking (see media.js).
         add_script(
             core,
-            &MEDIA_SCRIPT.replace("STILL_MEDIA_EVENT", media_event()),
+            &MEDIA_SCRIPT.replace("FERMATA_MEDIA_EVENT", media_event()),
         )?;
         crate::keep::restore(core, tab);
         sweep_if_pending(core);
@@ -2024,6 +2160,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                         }
                     }
                     if success.as_bool() {
+                        browser::page_loaded(tab, &sender);
                         read_brands(&sender);
                         if let Some(url) = source(&sender) {
                             let site = crate::site::site_of(&url);

@@ -2154,7 +2154,7 @@ mod native {
     /// The settings menu's switches: id, label, and where each lives in the settings.
     /// Where a switch lives in the settings.
     pub(super) type Field = fn(&mut CustomizationConfig) -> &mut bool;
-    pub(super) const SWITCHES: [(usize, &str, Field); 11] = [
+    pub(super) const SWITCHES: [(usize, &str, Field); 12] = [
         (31, "Block ads, trackers && third-party cookies", |config| {
             &mut config.privacy.aggressive_ad_tracker_blocking
         }),
@@ -2176,6 +2176,9 @@ mod native {
         (40, "Right-click menu on pages", |config| {
             &mut config.webpage.context_menu
         }),
+        (44, "Answer age checks as an adult", |config| {
+            &mut config.privacy.answer_age_gates
+        }),
         (36, "Strict HTTPS (refuse sites without it)", |config| {
             &mut config.privacy.strict_https
         }),
@@ -2194,7 +2197,7 @@ mod native {
     fn switch_group(id: usize) -> usize {
         match id {
             33 | 36 | 41 => 1,
-            35 | 40 => 2,
+            35 | 40 | 44 => 2,
             32 => 3,
             _ => 0,
         }
