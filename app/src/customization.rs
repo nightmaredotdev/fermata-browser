@@ -404,6 +404,10 @@ pub struct PrivacyDeclaration {
     /// Pages are told the time zone is UTC and the PC has 4 processor cores (see
     /// `privacy::fingerprint`). Off by default: times on sites show in UTC.
     pub resist_fingerprinting: bool,
+    /// Age gates that only ask visitors to declare their age are answered as an adult
+    /// (see consent.js). Off by default: answering declares the user an adult. Applies
+    /// to tabs opened after the setting changes.
+    pub answer_age_gates: bool,
 }
 
 /// Permissions a page can ask for: name, menu label, refused by default.
@@ -446,6 +450,7 @@ impl Default for PrivacyDeclaration {
             plain_http_sites: Vec::new(),
             site_permissions: Vec::new(),
             resist_fingerprinting: false,
+            answer_age_gates: false,
             hide_from_capture: false,
         }
     }

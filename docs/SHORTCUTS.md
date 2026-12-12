@@ -233,7 +233,8 @@ reads the page's state once a second; it reads nothing otherwise.
   screen sharing, permissions refused without asking, and the site exceptions: sites
   kept signed in or allowed without HTTPS, and remembered permission answers;
   choosing one undoes it); **Connection** (encrypted DNS, strict HTTPS, falling back
-  when a service is down); **Pages** (JavaScript, the right-click menu on pages);
+  when a service is down); **Pages** (JavaScript, the right-click menu on pages, answering age checks as an
+  adult);
   **Performance** (tabs kept in RAM, software rendering). At the bottom: **Import bookmarks…** and **Set as
   default browser…**. A choice applies and saves at once. A setting changed from its
   default shows a `•` after its name (submenus too, when anything inside differs).

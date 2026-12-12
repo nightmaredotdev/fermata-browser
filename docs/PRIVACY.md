@@ -185,11 +185,13 @@ abandoned profiles are removed before a later session starts.
   one-line listener runs in a separate script world the page cannot see or reach; it
   holds only the previous address and acts only when the page has no history of its
   own.
-- Age gates that only ask visitors to declare their age (a "Yes, I'm 18" button or a
-  birth-date form) are answered with 1 January 2000, and an empty country list in
-  them with the United States. Mature-content notices such as Twitch's ("Start
-  Watching") are accepted too. Sign-up forms and gates that need an account or an ID
-  check are left alone.
+- **Answer age checks as an adult** (Pages, off by default): age gates that only ask
+  visitors to declare their age (a "Yes, I'm 18" button or a birth-date form) are
+  answered with 1 January 2000, and an empty country list in them with the United
+  States. Mature-content notices such as Twitch's ("Start Watching") are accepted
+  too. Sign-up forms and gates that need an account or an ID check are left alone.
+  It is off by default because answering declares whoever uses Fermata an adult; it
+  applies to tabs opened after it changes.
 - Every site is asked for US English (`Accept-Language: en-US`), the most common
   setting, whatever language Windows uses.
 - Permissions chosen in the settings menu ("Refuse without asking") are refused
@@ -223,6 +225,11 @@ abandoned profiles are removed before a later session starts.
   can inspect, which would make Fermata easier to fingerprint. Copies keep only what was
   copied: Chromium's page address is left out (an image's own address stays with
   "Copy image", as in other browsers).
+- So that a tab holding text you typed is never unloaded in the background, a script
+  in the same isolated world notes which text fields you typed into. When the tab is
+  hidden Fermata asks it whether any still holds typed text, and where the page is
+  scrolled (to scroll back there if the tab sleeps); the text itself is never read
+  out of the page.
 - "Hide from screenshots and screen sharing" (a setting, off by default) leaves
   Fermata's window, page included, out of screenshots, recordings and screen sharing,
   so sharing the whole screen does not show it. Fermata's own screenshots then miss it
