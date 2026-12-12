@@ -174,6 +174,23 @@ pub fn perform(action: Action) {
 pub fn shortcut(name: &str, from: Option<u64>) {
     let in_pip = from.filter(|id| pip_tab() == Some(*id));
     let floating = in_pip.or(from.filter(|id| glance_tab() == Some(*id)));
+    // From the picture-in-picture page, what shows in the main window brings it forward.
+    let main_window = matches!(
+        name,
+        "focusAddress"
+            | "customize"
+            | "newTab"
+            | "isolatedTab"
+            | "find"
+            | "history"
+            | "bookmarks"
+            | "downloads"
+            | "notes"
+            | "reopenTab"
+    );
+    if in_pip.is_some() && main_window {
+        window::bring_to_front();
+    }
     let action = match name {
         "focusAddress" => return toolbar::focus_address(),
         "customize" => return toolbar::show_settings(),
@@ -182,18 +199,24 @@ pub fn shortcut(name: &str, from: Option<u64>) {
         "closeTab" => floating.map_or(Action::CloseActive, Action::Close),
         "pictureInPicture" => Action::Pip(in_pip),
         "toggleMute" => Action::ToggleMute(in_pip),
-        "find" => return toolbar::start_find(),
+        // Typed in the address box as always; a floating page's matches show in it.
+        "find" => {
+            crate::find::target(floating);
+            return toolbar::start_find();
+        }
         "history" => return toolbar::start_list(crate::lists::Kind::History),
         "bookmarks" => return toolbar::start_list(crate::lists::Kind::Bookmarks),
         "downloads" => return toolbar::start_list(crate::lists::Kind::Downloads),
-        "bookmark" => return toggle_bookmark(),
-        "copyLink" => return copy_link(),
+        "bookmark" => return toggle_bookmark(floating),
+        "copyLink" => return copy_link(floating),
         "notes" => return crate::notes::toggle(),
+        // From the picture-in-picture page, back to the main window's page.
+        "nextTab" | "previousTab" if in_pip.is_some() => return focus_main(),
         "nextTab" => Action::Cycle(1),
         "previousTab" => Action::Cycle(-1),
         "reopenTab" => Action::ReopenTab,
-        "fillLogin" => return crate::keepass::fill(),
-        "devTools" => return open_dev_tools(),
+        "fillLogin" => return crate::keepass::fill(floating),
+        "devTools" => return open_dev_tools(floating),
         "leaveSplit" => Action::LeaveSplit(None),
         "swapSplit" => Action::SwapSplit,
         "turnSplit" => Action::TurnSplit,
@@ -552,6 +575,11 @@ fn shown_ids(browser: &Browser) -> Vec<u64> {
 }
 
 /// The tab in the link preview, if one is open.
+/// A tab's live view, if it has one.
+pub fn view_of(id: u64) -> Option<View> {
+    state::with(|browser| browser.tabs.iter().find(|tab| tab.id == id)?.live_view()).flatten()
+}
+
 pub fn glance_tab() -> Option<u64> {
     state::with(|browser| browser.glance).flatten()
 }
@@ -626,6 +654,17 @@ pub fn pip_tab() -> Option<u64> {
     state::with(|browser| browser.pip).flatten()
 }
 
+pub fn tab_title(id: u64) -> Option<String> {
+    state::with(|browser| {
+        browser
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.title.clone())
+    })
+    .flatten()
+}
+
 /// Moves a tab to the picture-in-picture window (replacing the one there, which goes
 /// back to being a background tab), or brings it back if it is there already. The
 /// main window moves on to the tab beside it. A tab without a page, or the only tab,
@@ -637,16 +676,22 @@ fn picture_in_picture(id: Option<u64>) -> Result<(), String> {
     if pip_tab() == Some(id) {
         return activate(id);
     }
-    let movable = state::with(|browser| {
-        browser.tabs.len() > 1
-            && browser
+    let (has_page, alone) = state::with(|browser| {
+        (
+            browser
                 .tabs
                 .iter()
-                .any(|tab| tab.id == id && !tab.is_empty())
+                .any(|tab| tab.id == id && !tab.is_empty()),
+            browser.tabs.len() == 1,
+        )
     })
-    .unwrap_or(false);
-    if !movable {
+    .unwrap_or((false, false));
+    if !has_page {
         return Ok(());
+    }
+    // The only tab: a new empty one takes its place in the main window.
+    if alone {
+        open_tab(HOME_URL, None)?;
     }
     if let Some(old) = pip_tab() {
         bring_back(old);
@@ -1395,8 +1440,8 @@ fn set_muted(view: &View, muted: bool) {
     }
 }
 
-/// The rows `Ctrl+Tab` goes through: the tabs in strip order, a split as one row, the
-/// picture-in-picture tab left out.
+/// The rows `Ctrl+Tab` goes through: the tabs in strip order, a split as one row, and
+/// last the picture-in-picture tab, which is focused where it is, not brought back.
 fn cycle_rows(browser: &Browser) -> Vec<Vec<u64>> {
     let mut rows: Vec<Vec<u64>> = Vec::new();
     let mut last_grouped = false;
@@ -1413,6 +1458,9 @@ fn cycle_rows(browser: &Browser) -> Vec<Vec<u64>> {
             _ => rows.push(vec![tab.id]),
         }
         last_grouped = grouped;
+    }
+    if let Some(pip) = browser.pip {
+        rows.push(vec![pip]);
     }
     rows
 }
@@ -1502,13 +1550,18 @@ pub fn cycle_timer() {
                         .iter()
                         .filter_map(|id| browser.tabs.iter().find(|tab| tab.id == *id))
                         .collect();
+                    let in_pip = browser.pip.is_some_and(|pip| row == &vec![pip]);
                     panel::Row {
                         title: tabs
                             .iter()
                             .map(|tab| tab.title.as_str())
                             .collect::<Vec<_>>()
                             .join("  |  "),
-                        detail: String::new(),
+                        detail: if in_pip {
+                            "picture-in-picture".to_owned()
+                        } else {
+                            String::new()
+                        },
                         dot: Some(tabs.iter().any(|tab| tab.has_view() || tab.is_empty())),
                     }
                 })
@@ -1539,9 +1592,40 @@ fn commit_cycle(row: Option<usize>) {
             .map(|tab| tab.id)
     })
     .flatten();
-    if let Some(id) = chosen {
-        run(Action::Activate(id));
+    match chosen {
+        Some(id) if pip_tab() == Some(id) => {
+            if let Some(hwnd) = pip::hwnd() {
+                // Its window puts the keyboard in the page once active (see `focus_pip`).
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+                }
+            }
+        }
+        Some(id) => run(Action::Activate(id)),
+        None => {}
     }
+}
+
+/// The picture-in-picture window became active (`Ctrl+Tab` to it, Windows' `Alt+Tab`,
+/// a click): the keyboard goes to its page, so `Space` pauses a video.
+pub fn focus_pip() {
+    let view =
+        state::with(|browser| browser.pip.and_then(|id| browser.tab(id)?.live_view())).flatten();
+    if let Some(view) = view {
+        unsafe {
+            let _ = view
+                .controller
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+    }
+}
+
+/// From the picture-in-picture page back to the main window and its page.
+fn focus_main() {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(window::hwnd());
+    }
+    focus_active();
 }
 
 /// A row of the list was clicked.
@@ -1570,17 +1654,26 @@ pub fn web_link(text: &str) -> Option<String> {
 
 /// The active tab's address and title, if it shows a web page.
 pub fn active_page() -> Option<(String, String, bool)> {
+    page_of(None)
+}
+
+/// A tab's page (the active one's for `None`): address, title and whether it is
+/// isolated; web pages only.
+fn page_of(id: Option<u64>) -> Option<(String, String, bool)> {
     state::with(|browser| {
-        let tab = browser.tabs.iter().find(|tab| tab.active)?;
+        let tab = browser
+            .tabs
+            .iter()
+            .find(|tab| id.map_or(tab.active, |id| tab.id == id))?;
         matches!(Url::parse(&tab.url).ok()?.scheme(), "http" | "https")
             .then(|| (tab.url.clone(), tab.title.clone(), tab.jar.is_some()))
     })
     .flatten()
 }
 
-/// Bookmarks the active page, or removes its bookmark.
-pub fn toggle_bookmark() {
-    let Some((url, title, _)) = active_page() else {
+/// Bookmarks the page (the active one's for `None`), or removes its bookmark.
+pub fn toggle_bookmark(id: Option<u64>) {
+    let Some((url, title, _)) = page_of(id) else {
         return toolbar::toast("Only web pages can be bookmarked.");
     };
     match crate::bookmarks::toggle(&url, &title) {
@@ -1590,8 +1683,8 @@ pub fn toggle_bookmark() {
     }
 }
 
-fn copy_link() {
-    if let Some((url, _, _)) = active_page() {
+fn copy_link(id: Option<u64>) {
+    if let Some((url, _, _)) = page_of(id) {
         crate::clipboard::copy(&url);
         toolbar::toast("Link copied");
     }
@@ -1739,9 +1832,22 @@ fn open_history(url: &str) -> Result<(), String> {
             .map(|tab| tab.id)
     })
     .flatten();
-    match open {
-        Some(id) => activate(id),
-        None => {
+    // A new tab still empty is used instead of opening another beside it.
+    let empty = state::with(|browser| {
+        browser
+            .active()
+            .filter(|tab| tab.is_empty() && browser.pip != Some(tab.id))
+            .map(|tab| tab.id)
+    })
+    .flatten();
+    match (open, empty) {
+        (Some(id), _) => activate(id),
+        (None, Some(id)) => {
+            navigate(id, url)?;
+            focus_active();
+            Ok(())
+        }
+        (None, None) => {
             open_tab(url, None)?;
             focus_active();
             Ok(())
@@ -1992,8 +2098,16 @@ pub fn restore_focus() {
 
 /// Opens WebView2's developer tools for the active page in their own window. Pages
 /// cannot open them, and the right-click "Inspect" item stays off: only the shortcut.
-fn open_dev_tools() {
-    match state::with(|browser| browser.active().and_then(|tab| tab.live_view())).flatten() {
+fn open_dev_tools(id: Option<u64>) {
+    let view = state::with(|browser| {
+        let tab = match id {
+            Some(id) => browser.tabs.iter().find(|tab| tab.id == id),
+            None => browser.active(),
+        };
+        tab.and_then(|tab| tab.live_view())
+    })
+    .flatten();
+    match view {
         Some(view) => unsafe {
             // Off for every view (privacy.rs); WebView2 opens them only while on.
             if let Ok(settings) = view.core.Settings() {

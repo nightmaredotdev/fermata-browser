@@ -84,8 +84,8 @@ thread_local! {
     static LAST: RefCell<Option<Last>> = const { RefCell::new(None) };
 }
 
-/// The shortcut: fills a login for the active page.
-pub fn fill() {
+/// The shortcut: fills a login for the page (the active one's for `None`).
+pub fn fill(id: Option<u64>) {
     // A request only waiting for a database to open starts over, so a press after
     // opening or creating one works even if KeePassXC did not announce it.
     match REQUEST.with(|request| request.borrow().as_ref().map(|r| r.unlocking)) {
@@ -93,7 +93,7 @@ pub fn fill() {
         Some(false) => return toolbar::toast("Still waiting for KeePassXC."),
         None => {}
     }
-    let Some((tab, url)) = active_page() else {
+    let Some((tab, url)) = page_of(id) else {
         return toolbar::toast("Open a sign-in page first.");
     };
     let host = url.host_str().unwrap_or_default().to_owned();
@@ -465,9 +465,14 @@ fn fill_page(request: &Request, login: &str, password: &str, index: usize, count
 }
 
 /// The active tab's page, if it is a web page.
-fn active_page() -> Option<(u64, Url)> {
-    let (tab, view) =
-        state::with(|browser| browser.active().map(|tab| (tab.id, tab.live_view())))??;
+fn page_of(id: Option<u64>) -> Option<(u64, Url)> {
+    let (tab, view) = state::with(|browser| {
+        let tab = match id {
+            Some(id) => browser.tabs.iter().find(|tab| tab.id == id),
+            None => browser.active(),
+        };
+        tab.map(|tab| (tab.id, tab.live_view()))
+    })??;
     let view = view?;
     let url = crate::privacy::read_uri(|raw| unsafe { view.core.Source(raw) })?;
     matches!(url.scheme(), "https" | "http").then_some((tab, url))

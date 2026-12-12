@@ -105,10 +105,18 @@ pub fn open() -> Option<HWND> {
     }
     unsafe {
         let instance = GetModuleHandleW(None).ok()?;
+        // Fermata's icon, for Windows' Alt+Tab.
+        let icon = LoadIconW(
+            Some(instance.into()),
+            windows::core::PCWSTR(std::ptr::without_provenance(1)),
+        )
+        .unwrap_or_default();
         let class = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
+            hIcon: icon,
+            hIconSm: icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: w!("FermataPip"),
             ..Default::default()
@@ -116,8 +124,10 @@ pub fn open() -> Option<HWND> {
         // Fails harmlessly once the class is registered.
         RegisterClassExW(&class);
         let place = PLACE.get().unwrap_or_else(first_place);
+        // Not a tool window, so Windows' Alt+Tab lists it. That takes a taskbar button
+        // too: Windows lists in Alt+Tab only windows the taskbar shows.
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST,
             w!("FermataPip"),
             w!("Fermata"),
             WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
@@ -134,6 +144,7 @@ pub fn open() -> Option<HWND> {
         WINDOW.set(hwnd.0 as isize);
         match_capture();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        name_after_page(hwnd);
         // Always on top is not enough over a full-screen game that is too: among such
         // windows the last one activated is in front. (Nothing shows over a game in
         // exclusive full screen.)
@@ -148,6 +159,22 @@ pub fn open() -> Option<HWND> {
         );
         FRONT_HOOK.set(hook.0 as isize);
         Some(hwnd)
+    }
+}
+
+/// The window takes its page's title, which Alt+Tab shows.
+fn name_after_page(hwnd: HWND) {
+    thread_local! {
+        static NAMED: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+    let title = browser::pip_tab()
+        .and_then(browser::tab_title)
+        .unwrap_or_default();
+    if NAMED.with(|named| *named.borrow() != title) {
+        unsafe {
+            let _ = SetWindowTextW(hwnd, &windows::core::HSTRING::from(title.as_str()));
+        }
+        NAMED.with(|named| *named.borrow_mut() = title);
     }
 }
 
@@ -323,6 +350,7 @@ fn has_sound() -> bool {
 /// Shows the player or the page, whichever the window's height and the page's sound
 /// call for.
 fn update_layout(hwnd: HWND) {
+    name_after_page(hwnd);
     let mut client = RECT::default();
     unsafe {
         let _ = GetClientRect(hwnd, &mut client);
@@ -477,6 +505,11 @@ unsafe extern "system" fn window_proc(
         }
         WM_LAYOUT => {
             update_layout(hwnd);
+            return LRESULT(0);
+        }
+        // Made active from the keyboard or a click: the keyboard goes to the page.
+        WM_ACTIVATE if (wparam.0 & 0xffff) as u32 != WA_INACTIVE => {
+            browser::focus_pip();
             return LRESULT(0);
         }
         WM_TIMER if wparam.0 == POLL_TIMER => {
