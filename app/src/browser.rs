@@ -59,6 +59,9 @@ pub enum Action {
     CloseActive,
     /// A page closed its own window, such as a finished sign-in popup.
     ClosedByPage(u64),
+    /// Work that may not run inside the engine callback that asks for it (see
+    /// `window::post_action`).
+    Later(Box<dyn FnOnce()>),
     /// Closes the link preview, if one is open.
     CloseGlance,
     /// Returns keyboard focus to the active page.
@@ -201,6 +204,7 @@ pub fn shortcut(name: &str, from: Option<u64>) {
 
 fn perform_inner(action: Action) -> Result<(), String> {
     match action {
+        Action::Later(work) => work(),
         Action::NewTab => {
             open_tab(HOME_URL, None)?;
             // A new tab starts in the address bar, ready for typing.
@@ -1611,6 +1615,41 @@ pub fn toggle_keep_signed_in(site: &str) {
     // Saved now (after the new list applies), so the choice holds even if Fermata does
     // not close normally.
     run(Action::SaveSignIns);
+}
+
+/// Turns uBlock Origin Lite off on `site`, or back on; its page reloads once Lite has
+/// it.
+pub fn toggle_blocking_on(site: &str) {
+    let Some(mut config) = state::with(|browser| browser.config.clone()) else {
+        return;
+    };
+    let sites = &mut config.privacy.unblocked_sites;
+    let off = !sites.iter().any(|known| known == site);
+    if off {
+        sites.push(site.to_owned());
+        sites.sort_unstable();
+    } else {
+        sites.retain(|known| known != site);
+    }
+    run(Action::Preferences(Box::new(config)));
+    toolbar::toast(&if off {
+        format!("Blocking is off on {site}")
+    } else {
+        format!("Blocking is back on for {site}")
+    });
+    let shown = site.to_owned();
+    crate::ublock::set_sites(
+        vec![(site.to_owned(), off)],
+        Box::new(move || {
+            if active_site().as_deref() == Some(shown.as_str()) {
+                if let Some((_, view)) = active_view() {
+                    unsafe {
+                        let _ = view.core.Reload();
+                    }
+                }
+            }
+        }),
+    );
 }
 
 /// Remembers a site's answer to a permission request, or forgets it (`None`), so the

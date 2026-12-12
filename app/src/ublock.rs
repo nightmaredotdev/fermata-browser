@@ -10,6 +10,10 @@
 //!
 //! The download and unpacking use Windows' own `curl.exe` and `tar.exe`, started
 //! hidden and checked on a timer, so Fermata's window never waits on them.
+//!
+//! Sites where blocking is off are kept in Fermata's preferences and handed to Lite at
+//! every start (see `set_sites`): Lite keeps its own settings in the session profile,
+//! which is deleted on close.
 
 use crate::{browser, state, toolbar, window};
 use std::cell::RefCell;
@@ -17,9 +21,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Profile7, ICoreWebView2_13,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Profile7, ICoreWebView2_13,
 };
-use webview2_com::ProfileAddBrowserExtensionCompletedHandler;
+use webview2_com::{
+    CreateCoreWebView2ControllerCompletedHandler, NavigationCompletedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler,
+};
 use windows::core::{Interface, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::WaitForSingleObject;
@@ -75,6 +82,14 @@ thread_local! {
     static STEP: RefCell<Step> = const { RefCell::new(Step::Idle) };
     /// Profiles that loaded it in this run (by name); pages waiting for one to finish.
     static LOADED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Lite's extension id once the main profile loaded it. The same every run: it
+    /// follows from the folder Lite loads from.
+    static ID: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Loaded in the main profile, so blocking can be turned off per site.
+pub fn loaded() -> bool {
+    ID.with(|id| id.borrow().is_some())
 }
 
 fn root() -> PathBuf {
@@ -217,6 +232,7 @@ fn profile_name(core: &ICoreWebView2) -> Option<(ICoreWebView2Profile7, String)>
 /// or already loaded), so even the first page is filtered.
 pub fn before_first_page(core: &ICoreWebView2, then: impl FnOnce() + 'static) {
     if !ready() {
+        ID.with(|id| id.borrow_mut().take());
         return then();
     }
     let Some((profile, name)) = profile_name(core) else {
@@ -235,14 +251,128 @@ pub fn before_first_page(core: &ICoreWebView2, then: impl FnOnce() + 'static) {
         }
     };
     let pending = then.clone();
-    let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |_, _| {
-        run(&pending);
-        Ok(())
-    }));
+    let handler =
+        ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, extension| {
+            let id = result.ok().and(extension).and_then(|extension| unsafe {
+                let mut id = windows::core::PWSTR::null();
+                extension.Id(&mut id).ok()?;
+                let text = id.to_string().ok();
+                windows::Win32::System::Com::CoTaskMemFree(Some(id.0 as *const _));
+                text
+            });
+            ID.with(|known| *known.borrow_mut() = id);
+            // The first page waits for the saved sites too, so one of them opens as chosen.
+            let sites = state::with(|browser| browser.config.privacy.unblocked_sites.clone())
+                .unwrap_or_default();
+            if sites.is_empty() || !loaded() {
+                run(&pending);
+            } else {
+                let pending = pending.clone();
+                set_sites(
+                    sites.into_iter().map(|site| (site, true)).collect(),
+                    Box::new(move || run(&pending)),
+                );
+            }
+            Ok(())
+        }));
     let path = HSTRING::from(folder().as_os_str());
     if let Err(error) = unsafe { profile.AddBrowserExtension(&path, &handler) } {
         eprintln!("Fermata could not load uBlock Origin Lite: {error}");
         run(&then);
+    }
+}
+
+/// Turns Lite's filtering off on each site (`true`), or back to its default. Lite takes
+/// this only from its own pages, as from its popup, so a hidden view opens one of its
+/// files (the licence: a page that runs nothing of its own), sends the same message
+/// its popup does, and closes. `done` runs once Lite answered or anything failed.
+pub fn set_sites(sites: Vec<(String, bool)>, done: Box<dyn FnOnce()>) {
+    let done: Then = Rc::new(RefCell::new(Some(done)));
+    let finish = |done: &Then| {
+        let done = done.borrow_mut().take();
+        if let Some(done) = done {
+            done();
+        }
+    };
+    let Some(id) = ID.with(|id| id.borrow().clone()) else {
+        return finish(&done);
+    };
+    crate::engine::environment(Box::new(move |environment| {
+        let Ok(environment) = environment else {
+            return finish(&done);
+        };
+        let pending = done.clone();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                let created = result.ok().and(controller).and_then(|controller| {
+                    let core = unsafe { controller.CoreWebView2() }.ok()?;
+                    Some((controller, core))
+                });
+                match created {
+                    Some((controller, core)) => {
+                        send_sites(controller, &core, &id, &sites, &pending)
+                    }
+                    None => finish(&pending),
+                }
+                Ok(())
+            },
+        ));
+        if unsafe { environment.CreateCoreWebView2Controller(window::hwnd(), &handler) }.is_err() {
+            finish(&done);
+        }
+    }));
+}
+
+fn send_sites(
+    controller: ICoreWebView2Controller,
+    core: &ICoreWebView2,
+    id: &str,
+    sites: &[(String, bool)],
+    done: &Then,
+) {
+    unsafe {
+        let _ = controller.SetIsVisible(false);
+    }
+    // Lite's popup messages: level 0 is "no filtering".
+    let orders = serde_json::to_string(sites).unwrap_or_default();
+    let script = format!(
+        "(async()=>{{for(const[hostname,off]of {orders}){{const level=off?0:await \
+         chrome.runtime.sendMessage({{what:'getDefaultFilteringMode'}});await \
+         chrome.runtime.sendMessage({{what:'setFilteringMode',hostname,level}})}}}})()"
+    );
+    let done = done.clone();
+    let mut token = 0;
+    let handler = NavigationCompletedEventHandler::create(Box::new(move |sender, _| {
+        let Some(core) = sender else {
+            return Ok(());
+        };
+        let call = serde_json::json!({
+            "expression": script,
+            "awaitPromise": true,
+            "userGesture": false,
+        });
+        let controller = controller.clone();
+        let done = done.clone();
+        crate::privacy::devtools(&core, "Runtime.evaluate", call, move |_, _| {
+            // Closed from the message loop: closing it inside its own callback crashes
+            // the engine once the callback returns.
+            window::post_action(browser::Action::Later(Box::new(move || {
+                unsafe {
+                    let _ = controller.Close();
+                }
+                let done = done.borrow_mut().take();
+                if let Some(done) = done {
+                    done();
+                }
+            })));
+        });
+        Ok(())
+    }));
+    unsafe {
+        let _ = core.add_NavigationCompleted(&handler, &mut token);
+        let _ = core.Navigate(&HSTRING::from(format!(
+            "chrome-extension://{id}/LICENSE.txt"
+        )));
     }
 }
 
