@@ -53,7 +53,8 @@ engine on this PC or the home network set as `searchUrl` by an older version mov
 there by itself, with the switch on.
 
 If the first engine cannot be reached (SearXNG not running, for one), the search
-opens on the fallback instead, with a short note saying so, and searches go there
+opens on the fallback instead, with a short note saying so (the failed search
+leaves no step for Back to land on), and searches go there
 for five minutes before the first engine is tried again. Behind a self-hosted
 engine, the fallback is the engine checked in the menu. Otherwise it is
 DuckDuckGo's page without scripts, or Startpage when the engine is DuckDuckGo

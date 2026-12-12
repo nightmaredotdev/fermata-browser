@@ -315,9 +315,8 @@ fn perform_inner(action: Action) -> Result<(), String> {
             }
         }
         Action::OpenLink(url) => {
-            open_tab(&url, None)?;
+            open_here_or_new(&url)?;
             window::bring_to_front();
-            focus_active();
         }
         Action::SwapWith { target, dragged } => swap_with(target, dragged)?,
         Action::SwapSplit => change_split(Pane::swap_beside),
@@ -1832,7 +1831,14 @@ fn open_history(url: &str) -> Result<(), String> {
             .map(|tab| tab.id)
     })
     .flatten();
-    // A new tab still empty is used instead of opening another beside it.
+    match open {
+        Some(id) => activate(id),
+        None => open_here_or_new(url),
+    }
+}
+
+/// Opens `url` in the active tab when it is a new one still empty, else in a new tab.
+fn open_here_or_new(url: &str) -> Result<(), String> {
     let empty = state::with(|browser| {
         browser
             .active()
@@ -1840,19 +1846,14 @@ fn open_history(url: &str) -> Result<(), String> {
             .map(|tab| tab.id)
     })
     .flatten();
-    match (open, empty) {
-        (Some(id), _) => activate(id),
-        (None, Some(id)) => {
-            navigate(id, url)?;
-            focus_active();
-            Ok(())
-        }
-        (None, None) => {
+    match empty {
+        Some(id) => navigate(id, url)?,
+        None => {
             open_tab(url, None)?;
-            focus_active();
-            Ok(())
         }
     }
+    focus_active();
+    Ok(())
 }
 
 /// The window a tab's view lives in: the picture-in-picture window or the main one.
@@ -2376,14 +2377,35 @@ pub fn page_unreachable(id: u64, failed: &str) {
         return;
     };
     SEARCH_DOWN.set(Some(Instant::now()));
-    // The failed search is not a page that was visited.
-    state::with(|browser| browser.history.retain(|(address, _)| address != failed));
-    if let Some(view) = state::with(|browser| browser.tab(id)?.live_view()).flatten() {
-        unsafe {
-            let _ = view
-                .core
-                .Navigate(&windows::core::HSTRING::from(target.as_str()));
+    // The failed search is not a page that was visited, nor a step Back goes to.
+    state::with(|browser| {
+        browser.history.retain(|(address, _)| address != failed);
+        if let Some(tab) = browser.tab(id) {
+            if tab.trail.last().map(String::as_str) == Some(failed) {
+                tab.trail.pop();
+            }
         }
+    });
+    if let Some(view) = state::with(|browser| browser.tab(id)?.live_view()).flatten() {
+        // The fallback takes the failed search's place in the page's history, so Back
+        // and Forward do not go to the failed one, which would fall back again.
+        let replace = format!(
+            "location.replace({})",
+            serde_json::Value::from(target.as_str())
+        );
+        let address = target.to_string();
+        privacy::devtools(
+            &view.core,
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": replace, "userGesture": false }),
+            move |core, reply| {
+                if reply.is_none() {
+                    unsafe {
+                        let _ = core.Navigate(&windows::core::HSTRING::from(address.as_str()));
+                    }
+                }
+            },
+        );
     }
     let host = target
         .host_str()
@@ -2418,6 +2440,8 @@ fn navigate(id: u64, input: &str) -> Result<(), String> {
             let tab = browser.tab(id)?;
             tab.url = HOME_URL.into();
             tab.passed.clear();
+            tab.trail.clear();
+            tab.ahead.clear();
             tab.title = display_title_from_url(HOME_URL);
             tab.loading = false;
             tab.shown = false;
@@ -2435,6 +2459,10 @@ fn navigate(id: u64, input: &str) -> Result<(), String> {
     }
     let (view, has_view) = state::with(|browser| {
         let tab = browser.tab(id)?;
+        if tab.is_empty() {
+            // Back from the first page returns the tab to this empty state.
+            tab.trail = vec![HOME_URL.into()];
+        }
         tab.url = target.clone();
         tab.title = display_title_from_url(&target);
         tab.last_active = Instant::now();
@@ -2843,7 +2871,7 @@ pub fn address_changed(id: u64, url: &Url) {
     state::with(|browser| {
         let title = browser.tab(id).map(|tab| {
             tab.url = url.to_string();
-            step_trail(&mut tab.trail, url.as_str());
+            step_trail(&mut tab.trail, &mut tab.ahead, url.as_str());
             tab.title.clone()
         });
         // An isolated tab's pages stay out of the history, as in a private window.
@@ -2858,12 +2886,23 @@ pub fn address_changed(id: u64, url: &Url) {
 /// The most pages a tab's trail holds.
 const TRAIL_LENGTH: usize = 50;
 
-/// Follows a tab to `address`: back to the page before (the trail shortens), or on to
-/// a new one.
-fn step_trail(trail: &mut Vec<String>, address: &str) {
+/// Follows a tab to `address`: back to the page before (the trail shortens, and the
+/// page left waits ahead), forward to the page ahead, or on to a new one (nothing is
+/// ahead any more).
+fn step_trail(trail: &mut Vec<String>, ahead: &mut Vec<String>, address: &str) {
     if trail.len() >= 2 && trail[trail.len() - 2] == address {
-        trail.pop();
+        if let Some(left) = trail.pop() {
+            if ahead.len() == TRAIL_LENGTH {
+                ahead.remove(0);
+            }
+            ahead.push(left);
+        }
     } else if trail.last().map(String::as_str) != Some(address) {
+        if ahead.last().map(String::as_str) == Some(address) {
+            ahead.pop();
+        } else {
+            ahead.clear();
+        }
         if trail.len() == TRAIL_LENGTH {
             trail.remove(0);
         }
@@ -2886,17 +2925,33 @@ pub fn history_step(id: Option<u64>, forward: bool, from_page: bool) {
             .len()
             .checked_sub(2)
             .map(|index| tab.trail[index].clone());
-        Some((tab.live_view()?, before))
+        Some((tab.live_view(), before, tab.ahead.last().cloned()))
     })
     .flatten();
-    let Some((view, before)) = found else {
+    let Some((view, before, next)) = found else {
+        return;
+    };
+    let Some(view) = view else {
+        // An empty tab Back emptied: Forward opens the page it left.
+        if let (true, Some(next)) = (forward, next) {
+            let empty = state::with(|browser| browser.tab(id).is_some_and(|tab| tab.is_empty()));
+            if empty == Some(true) {
+                let _ = navigate(id, &next);
+            }
+        }
         return;
     };
     unsafe {
         let mut can = windows::core::BOOL::default();
         if forward {
-            if !from_page && view.core.CanGoForward(&mut can).is_ok() && can.as_bool() {
-                let _ = view.core.GoForward();
+            if view.core.CanGoForward(&mut can).is_ok() && can.as_bool() {
+                if !from_page {
+                    let _ = view.core.GoForward();
+                }
+            } else if let Some(next) = next {
+                let _ = view
+                    .core
+                    .Navigate(&windows::core::HSTRING::from(next.as_str()));
             }
             return;
         }
@@ -2904,11 +2959,37 @@ pub fn history_step(id: Option<u64>, forward: bool, from_page: bool) {
             if !from_page {
                 let _ = view.core.GoBack();
             }
+        } else if before.as_deref() == Some(HOME_URL) {
+            // Later: this can be a key pressed in the very page the view closing ends.
+            window::post_action(Action::Later(Box::new(move || back_to_empty(id))));
         } else if let Some(before) = before {
             let _ = view
                 .core
                 .Navigate(&windows::core::HSTRING::from(before.as_str()));
         }
+    }
+}
+
+/// The mouse's back button pressed on a tab's first page, which was opened in it while
+/// it was empty: the tab becomes empty again.
+pub fn back_to_empty(id: u64) {
+    let left = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        let first = tab.trail.len() == 2 && tab.trail[0] == HOME_URL;
+        first.then(|| (tab.url.clone(), std::mem::take(&mut tab.ahead)))
+    })
+    .flatten();
+    let Some((page, mut ahead)) = left else {
+        return;
+    };
+    // An empty address is what empties a tab; Forward then opens the page left.
+    if navigate(id, "").is_ok() {
+        ahead.push(page);
+        state::with(|browser| {
+            if let Some(tab) = browser.tab(id) {
+                tab.ahead = ahead;
+            }
+        });
     }
 }
 
@@ -3286,17 +3367,25 @@ mod tests {
 
     #[test]
     fn the_trail_follows_back_and_new_pages() {
-        let mut trail = Vec::new();
+        let (mut trail, mut ahead) = (Vec::new(), Vec::new());
         for address in ["a", "b", "b", "c"] {
-            step_trail(&mut trail, address);
+            step_trail(&mut trail, &mut ahead, address);
         }
         assert_eq!(trail, ["a", "b", "c"]);
-        // Back to b, then a new page from there.
-        step_trail(&mut trail, "b");
-        step_trail(&mut trail, "d");
+        // Back twice, then forward once: c still waits ahead.
+        step_trail(&mut trail, &mut ahead, "b");
+        step_trail(&mut trail, &mut ahead, "a");
+        assert_eq!(trail, ["a"]);
+        assert_eq!(ahead, ["c", "b"]);
+        step_trail(&mut trail, &mut ahead, "b");
+        assert_eq!(trail, ["a", "b"]);
+        assert_eq!(ahead, ["c"]);
+        // A new page from there: nothing is ahead any more.
+        step_trail(&mut trail, &mut ahead, "d");
         assert_eq!(trail, ["a", "b", "d"]);
+        assert!(ahead.is_empty());
         for index in 0..TRAIL_LENGTH + 5 {
-            step_trail(&mut trail, &index.to_string());
+            step_trail(&mut trail, &mut ahead, &index.to_string());
         }
         assert_eq!(trail.len(), TRAIL_LENGTH);
     }

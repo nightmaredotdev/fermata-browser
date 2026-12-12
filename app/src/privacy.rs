@@ -933,23 +933,40 @@ pub fn play_media(core: &ICoreWebView2, tab: u64) {
     on_media(core, tab, PLAY, extra, "fermata-query", found, |_| {});
 }
 
-/// Lets the mouse's back button go on through the tab's trail once the engine's
-/// history has ended (the tab slept and woke since; see `browser::history_step`).
-/// When the page just loaded has a page before it in the trail, a listener in a script
-/// world of Fermata's own (pages cannot see it) opens that page on a back click, only
-/// when the page's own history has nothing to go back to.
+/// Where the back-button listener sends a tab whose page before is the empty tab.
+const BACK_TO_EMPTY: &str = "about:blank#fermata-empty";
+
+/// Lets the mouse's back and forward buttons go on through the tab's trail once the
+/// engine's history has ended (the tab slept and woke since, or Back emptied it; see
+/// `browser::history_step`). When the page just loaded has a page before or ahead of it,
+/// a listener in a script world of Fermata's own (pages cannot see it) opens that page
+/// on a back or forward click, only when the page's own history has nothing there.
 fn listen_for_back_button(core: &ICoreWebView2, tab: u64) {
-    let before = state::with(|browser| {
-        let trail = &browser.tab(tab)?.trail;
-        trail.len().checked_sub(2).map(|index| trail[index].clone())
+    let (before, next) = state::with(|browser| {
+        let tab = browser.tab(tab)?;
+        let trail = &tab.trail;
+        let before = trail.len().checked_sub(2).map(|index| trail[index].clone());
+        Some((before, tab.ahead.last().cloned()))
     })
-    .flatten();
-    let Some(before) = before else {
+    .flatten()
+    .unwrap_or_default();
+    if before.is_none() && next.is_none() {
         return;
-    };
+    }
+    // An empty tab is no page: Fermata is asked through an address it refuses.
+    let before = before.map(|before| {
+        if before == state::HOME_URL {
+            BACK_TO_EMPTY.into()
+        } else {
+            before
+        }
+    });
     let script = format!(
-        "addEventListener('mouseup',(e)=>{{if(e.button===3&&!navigation.canGoBack)location.href={}}},true)",
-        serde_json::Value::from(before)
+        "addEventListener('mouseup',(e)=>{{\
+         if(e.button===3&&!navigation.canGoBack&&{b})location.href={b};\
+         if(e.button===4&&!navigation.canGoForward&&{f})location.href={f}}},true)",
+        b = serde_json::Value::from(before),
+        f = serde_json::Value::from(next),
     );
     devtools(
         core,
@@ -2442,6 +2459,12 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                             }
                             None => browser::page_started(tab),
                         }
+                    }
+                    Some(url) if url.as_str() == BACK_TO_EMPTY => {
+                        args.SetCancel(true)?;
+                        window::post_action(browser::Action::Later(Box::new(move || {
+                            browser::back_to_empty(tab)
+                        })));
                     }
                     _ => args.SetCancel(true)?,
                 }

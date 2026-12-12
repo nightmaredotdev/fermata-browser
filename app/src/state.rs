@@ -74,6 +74,9 @@ pub struct Tab {
     /// The pages this tab went through, oldest first, ending with the current one.
     /// The engine's own history ends when a sleeping tab wakes; this lets Back go on.
     pub trail: Vec<String>,
+    /// The pages Back left, nearest last: Forward goes on through them once the
+    /// engine's history ends (the tab slept, or Back emptied it).
+    pub ahead: Vec<String>,
 }
 
 impl Tab {
@@ -102,6 +105,7 @@ impl Tab {
             restore: None,
             passed: Vec::new(),
             trail: Vec::new(),
+            ahead: Vec::new(),
         }
     }
 

@@ -37,6 +37,11 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Leave the address bar | `Escape` (restores the page address) or `Enter` (navigates) |
 | Minimize / maximize / close the window | `Win+↓` / `Win+↑` / `Alt+F4` |
 
+Back from the first page opened in a new, empty tab (typed, searched or picked
+there) empties the tab again, and Forward opens it again, with the pages after it;
+the mouse's back and forward buttons do the same. Back and Forward also go on after a
+tab slept and woke, which ends the engine's own history.
+
 Closing the last remaining tab closes Fermata, like closing the window; a page cannot
 close it by itself. Closing Fermata always clears browsing data. After `Alt+Tab`, keyboard focus returns to the active page.
 
@@ -285,7 +290,8 @@ reads the page's state once a second; it reads nothing otherwise.
   DRM-protected media);
   **Performance** (tabs kept in RAM, software rendering). Then **Import bookmarks…** and **Set as
   default browser…**. At the bottom: **Fermata *version* — latest
-  release…**, which opens the GitHub release page in a new tab to compare (Fermata
+  release…**, which opens the GitHub release page to compare (in the active tab if
+  it is a new, empty one, else in a new tab; Fermata
   never checks for updates by itself). A choice applies and saves at once. A setting changed from its
   default shows a `•` after its name (submenus too, when anything inside differs).
   Menus follow Fermata's dark look.

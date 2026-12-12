@@ -169,8 +169,8 @@ abandoned profiles are removed before a later session starts.
   `Software\RegisteredApplications`), pointing at that copy of `Fermata.exe`, and opens
   Windows' Default apps page, where the choice is made. Nothing is written before
   that; **Remove Fermata from Windows' browsers** deletes all of it. A link from
-  another app opens as a new tab in the Fermata already running (only http and https
-  addresses are accepted).
+  another app opens in the Fermata already running, in its active tab if that is a
+  new, empty one, else in a new tab (only http and https addresses are accepted).
 - With "No referrer to other sites" (a setting, off by default) pages send their
   address only to their own site: links, frames, images and requests to other sites
   carry no `Referer`, and the next site sees no `document.referrer`. Without it they
