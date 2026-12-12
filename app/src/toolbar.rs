@@ -2772,7 +2772,10 @@ mod native {
                 &HSTRING::from(format!("Allow {host} without HTTPS")),
             );
         }
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        // Closes the site's items; without any, the line above already divides.
+        if active_site.is_some() || plain_host.is_some() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
         // Each switch in its group: privacy, connection, pages, performance.
         let mut changed_in = [false; 4];
         let groups = [privacy_menu, connection_menu, pages_menu, performance_menu];
