@@ -8,13 +8,21 @@ Keyboard shortcuts are documented in [SHORTCUTS.md](SHORTCUTS.md).
 The menu keeps only settings that can break a site or a feature, so they can be
 flipped when needed. Everything else is fixed.
 
-- The theme is fixed dark: one monochrome palette for top bars, panels, address bar,
-  and tabs. Sites are told Fermata is dark (`prefers-color-scheme`), so those with
-  their own dark design use it; others look as their authors made them. To test a
-  site's light design, open the developer tools (`F12`), then More tools →
-  Rendering → "Emulate CSS media feature prefers-color-scheme".
+- The theme (settings menu → Theme, `"theme"` in preferences.json) follows Windows by
+  default (`"windows"`): light or dark as set for apps (Settings → Personalization →
+  Colors), changing the moment Windows' setting does. It can be fixed to `"light"` or
+  `"dark"` instead. Windows' high-contrast colours, when on, are used whatever it says.
+  The menus and the sites follow it too: sites are told the same light or dark
+  (`prefers-color-scheme`), so those with both designs match; others look as their
+  authors made them. Some sites keep their own theme setting instead (Jira, for
+  example, stays light unless its own theme is set to match the browser).
+- Screen readers (Narrator, NVDA, JAWS) can read and use the tabs, the settings and
+  window buttons and the address box, and hear toasts and the marked row of a list.
+  This costs nothing while no screen reader is running.
 - Font, density, animation, corner radius, and interface scale are fixed.
-- Webpage motion is always reduced.
+- Webpage motion is always reduced: CSS animations and transitions jump straight to
+  their end, and scrolling to a link is instant instead of smooth. Videos, GIFs and
+  canvas drawing are not affected.
 - One live-tab limit. Sleep timing, memory-pressure unloading, background pausing, and no page preloading are fixed.
 - One switch for blocking ads, trackers and third-party cookies (on by default). Ads
   are blocked by uBlock Origin Lite, downloaded once (see PRIVACY.md); about 30 MB
@@ -33,7 +41,14 @@ where the query goes (DuckDuckGo Lite, for one:
 
 **Self-hosted first**, at the bottom of the same submenu, sends searches to a
 self-hosted engine such as SearXNG (below) first. Its address is
-`selfHostedSearchUrl`, `http://localhost:8080/search?q=%s` by default. A search
+`selfHostedSearchUrl`, `http://localhost:8080/search?q=%s` by default (where
+SearXNG's Docker setup puts it). SearXNG on another port is found by itself: open it
+once (say `localhost:9123`), and Fermata recognises it by the `generator` tag in its
+pages and saves that address, shown in the menu item. This happens only while the
+address is still the default, or while the saved one cannot be reached (SearXNG
+moved), so a SearXNG found later never replaces it. The switch is left as it is; if
+it is on, a toast says the address changed. Other self-hosted engines are set in the
+file. A search
 engine on this PC or the home network set as `searchUrl` by an older version moves
 there by itself, with the switch on.
 

@@ -19,7 +19,12 @@ use windows::core::{Interface, HSTRING, PCWSTR};
 /// Microsoft's experiment service or component updater on each start. Components such
 /// as the tracking prevention lists ship with WebView2 and update with it.
 const BASE_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-     --disable-variations-seed-fetch --disable-component-update --disk-cache-size=67108864";
+     --disable-variations-seed-fetch --disk-cache-size=67108864";
+/// The component updater off. It is also what registers the Widevine module WebView2
+/// ships, so with "Play DRM-protected media" on it stays on instead, pointed at an
+/// address on this PC where nothing listens, so it never reaches an update server.
+const NO_COMPONENTS: &str = " --disable-component-update";
+const LOCAL_COMPONENTS: &str = " --component-updater=url-source=http://127.0.0.1:9/";
 /// How long the engine outlives the last view, so quick tab switches do not restart it.
 const STOP_AFTER_MS: u32 = 3000;
 
@@ -164,15 +169,17 @@ fn finish_shutdown() {
 }
 
 fn start() {
-    let (folder, software) = state::with(|browser| {
+    let (folder, software, drm) = state::with(|browser| {
         crate::profile::prepare(&browser.config, &browser.config_dir, &browser.session_dir);
         (
             browser.session_dir.clone(),
             browser.config.performance.software_rendering,
+            browser.config.webpage.drm,
         )
     })
     .unwrap_or_default();
     let mut arguments = BASE_ARGUMENTS.to_owned();
+    arguments.push_str(if drm { LOCAL_COMPONENTS } else { NO_COMPONENTS });
     if software {
         arguments.push_str(" --disable-gpu");
     }

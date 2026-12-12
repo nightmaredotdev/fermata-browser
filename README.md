@@ -16,7 +16,7 @@ Fermata is currently unsigned beta software. Windows may show **Unknown publishe
 
 Click the settings icon or press `Ctrl+,` to open the settings menu. No coding is required.
 
-The theme is fixed dark; the menu keeps only settings that can break a site or a feature.
+The theme follows Windows' light or dark setting by default, or stays light or dark (settings menu → Theme); Windows' high-contrast colours are always followed. The menu keeps only settings that can break a site or a feature.
 
 Changes apply and save immediately. To restore the low-RAM defaults, close Fermata and delete `%APPDATA%\Fermata\preferences.json`.
 
@@ -25,6 +25,18 @@ Double-click empty top-bar space (or press `Ctrl+T`) for a new tab and middle-cl
 For the lowest memory use, keep one live tab. An empty tab runs no web engine at all, and sleep timing, background pausing, and no page preloading are already fixed. Software rendering in the settings menu trades CPU for less memory.
 
 Found a bug? Open a GitHub Issue.
+
+## Known limitations
+
+- **No saved passwords.** Fermata never stores passwords or form data; it fills logins
+  from [KeePassXC](https://keepassxc.org) (`Ctrl+Shift+L`), the only password manager it
+  works with.
+- **No extensions** other than uBlock Origin Lite, which the settings menu turns on.
+- **No sync, and no history across runs.** History lasts until Fermata closes; only
+  bookmarks, settings and sites you choose to keep signed in are saved. After a crash,
+  the open tabs can be reopened.
+- **English only.** The interface is in English, and sites are asked for US English.
+- **Windows 10 and 11, x64 only.**
 
 ## Formerly Still
 

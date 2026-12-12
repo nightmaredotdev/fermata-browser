@@ -13,15 +13,19 @@ use std::cell::RefCell;
 use url::Url;
 use windows::core::{w, HSTRING};
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, SW_SHOWNORMAL,
+};
 
 pub use panel::Kind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Progress {
-    Saving,
+    /// Bytes received, and the size if the server told it (0 otherwise).
+    Saving(i64, i64),
     Saved,
-    Failed,
+    /// Why, in a few words; empty: cancelled.
+    Failed(&'static str),
 }
 
 struct Download {
@@ -57,13 +61,39 @@ pub fn download_started(path: &str, name: &str) {
         list.push(Download {
             path: path.to_owned(),
             name: name.to_owned(),
-            progress: Progress::Saving,
+            progress: Progress::Saving(0, 0),
         });
     });
     refresh(Kind::Downloads);
 }
 
-pub fn download_finished(path: &str, saved: bool) {
+/// More of a download arrived; the list shows it if the percentage (or, without a
+/// size, the tenth of a megabyte) changed.
+pub fn download_progress(path: &str, received: i64, total: i64) {
+    let step = |received: i64, total: i64| {
+        if total > 0 {
+            received * 100 / total
+        } else {
+            received / 100_000
+        }
+    };
+    let moved = DOWNLOADS.with(|list| {
+        let mut list = list.borrow_mut();
+        let download = list.iter_mut().find(|download| download.path == path)?;
+        let Progress::Saving(before, _) = download.progress else {
+            return None;
+        };
+        download.progress = Progress::Saving(received, total);
+        Some(step(before, total) != step(received, total))
+    });
+    if moved == Some(true) {
+        refresh(Kind::Downloads);
+    }
+}
+
+/// `reason`: why it failed, empty if it was cancelled; `saved_as`: where it is now
+/// (another name if a file took its name meanwhile).
+pub fn download_finished(path: &str, saved: bool, reason: &'static str, saved_as: &str) {
     DOWNLOADS.with(|list| {
         if let Some(download) = list
             .borrow_mut()
@@ -73,11 +103,35 @@ pub fn download_finished(path: &str, saved: bool) {
             download.progress = if saved {
                 Progress::Saved
             } else {
-                Progress::Failed
+                Progress::Failed(reason)
             };
+            if saved && saved_as != path {
+                download.path = saved_as.to_owned();
+                download.name = std::path::Path::new(saved_as)
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            }
         }
     });
     refresh(Kind::Downloads);
+}
+
+/// A download's state, for the end of its row: "45% of 120.3 MB", "Saved", ...
+fn progress_text(progress: Progress) -> String {
+    match progress {
+        Progress::Saving(received, total) if total > 0 => format!(
+            "{}% of {}",
+            received.clamp(0, total) * 100 / total,
+            crate::privacy::size_text(total).unwrap_or_default()
+        ),
+        Progress::Saving(received, _) => match crate::privacy::size_text(received) {
+            Some(size) => format!("Saving\u{2026} {size}"),
+            None => "Saving\u{2026}".into(),
+        },
+        Progress::Saved => "Saved".into(),
+        Progress::Failed("") => "Cancelled".into(),
+        Progress::Failed(reason) => format!("Failed: {reason}"),
+    }
 }
 
 /// The site, for the end of a row.
@@ -134,14 +188,9 @@ pub fn filter(kind: Kind, filter: &str) {
                     filter.is_empty() || download.name.to_lowercase().contains(&filter)
                 })
                 .map(|download| {
-                    let detail = match download.progress {
-                        Progress::Saving => "Saving\u{2026}",
-                        Progress::Saved => "Saved",
-                        Progress::Failed => "Failed",
-                    };
                     (
                         download.path.clone(),
-                        row(&download.name, detail.to_owned()),
+                        row(&download.name, progress_text(download.progress)),
                     )
                 })
                 .unzip()
@@ -234,11 +283,16 @@ pub fn open(folder: bool) -> bool {
     });
     let opened = unsafe {
         if folder {
+            // One still saving is its `.part` file.
+            let file = match progress {
+                Some(Progress::Saving(..)) => format!("{key}.part"),
+                _ => key.clone(),
+            };
             ShellExecuteW(
                 None,
                 w!("open"),
                 w!("explorer.exe"),
-                &HSTRING::from(format!("/select,\"{key}\"")),
+                &HSTRING::from(format!("/select,\"{file}\"")),
                 None,
                 SW_SHOWNORMAL,
             )
@@ -251,11 +305,32 @@ pub fn open(folder: bool) -> bool {
                 None,
                 SW_SHOWNORMAL,
             )
+        } else if let Some(Progress::Saving(..)) = progress {
+            // Opening one still saving offers to stop it.
+            let name = DOWNLOADS.with(|list| {
+                list.borrow()
+                    .iter()
+                    .find(|download| download.path == key)
+                    .map(|download| download.name.clone())
+                    .unwrap_or_default()
+            });
+            let answer = MessageBoxW(
+                Some(crate::window::hwnd()),
+                &HSTRING::from(format!(
+                    "\u{201c}{name}\u{201d} is still saving. Cancel the download?"
+                )),
+                w!("Download"),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            );
+            if answer == IDYES {
+                crate::privacy::cancel_download(&key);
+            }
+            return false;
         } else {
-            toolbar::toast(if progress == Some(Progress::Failed) {
-                "That download failed."
+            toolbar::toast(if progress == Some(Progress::Failed("")) {
+                "That download was cancelled."
             } else {
-                "That download is still saving."
+                "That download failed."
             });
             return false;
         }

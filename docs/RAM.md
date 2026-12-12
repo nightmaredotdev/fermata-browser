@@ -67,9 +67,7 @@ runs each unless noted.
   still holds text other than the page's own, search boxes aside): it waits, frozen,
   until you go back to it. A script in a separate world, which pages cannot see,
   notes the fields typed into; Fermata asks it once, when the tab is hidden. Such tabs
-  are not unloaded under memory pressure either: if Windows reports low memory and
-  they are all that is left to unload, Fermata says so once ("Low memory: 2 tabs are
-  kept open for text you typed"), and again only after memory has recovered.
+  are not unloaded under memory pressure either.
 - A tab that slept opens again where it was scrolled: the position is read when the
   tab is left, and restored once the page has loaded again, retried for up to three
   seconds while the page fills in, unless you scroll, click or press a key first.
@@ -84,6 +82,11 @@ runs each unless noted.
   Windows' efficiency mode (EcoQoS): slower, more efficient cores and clock speeds.
   Windows applies it on Windows 11 and on laptops; on a Windows 10 desktop it does
   nothing.
+- Minimized with nothing playing, the pages on screen are also hidden from the engine
+  and asked to use as little memory as they can, like background tabs: it stops
+  drawing them and the GPU process lets go of their frames. Measured with eight tabs
+  (one live): 348 MB open, 113 MB after five minutes minimized (280 MB before this
+  change, flat over two hours). Restoring draws them again at once.
 - The engine's disk cache is capped at 64 MB. The profile is deleted on close, so a
   larger cache would only help within one long session.
   The exceptions stay
@@ -103,8 +106,7 @@ runs each unless noted.
 - The cookie-banner script watches new elements only for the first ten seconds of a
   page load (about 4 ms of work in total on x.com), so banners are refused before they
   are drawn. It then checks four more times (at load and after 1, 3 and 8 seconds) and
-  stops. With "Answer age checks as an adult" on, age gates are looked for in the same
-  window, only on pages whose visible text mentions checking age. On sites that change pages without loading (Twitch channels),
+  stops. On sites that change pages without loading (Twitch channels),
   each new page gets the same ten seconds.
 - No page preloading.
 - No framework, async runtime, extension host, history database, account service,

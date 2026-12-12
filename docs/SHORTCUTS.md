@@ -25,12 +25,10 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Open the typed address or search in picture-in-picture | `Ctrl+Enter` in the address box |
 | Mute / unmute the tab | `Ctrl+Alt+M` |
 | Show / hide the notes | `Ctrl+Alt+N`; `Escape` hides them |
-| Reopen the last closed tab (up to 10, kept only in memory) | `Ctrl+Shift+T` |
+| Reopen the last closed tab (up to 10, kept only in memory); after a crash, before any tab is closed, the tabs from last time | `Ctrl+Shift+T` |
 | Fill a login from KeePassXC (press again for the site's next login) | `Ctrl+Shift+L` |
 | Open the page's developer tools in their own window | `F12` |
 | Zoom the page in / out / back to 100% | `Ctrl+plus` / `Ctrl+minus` / `Ctrl+0` |
-| Split: side by side with the tab to the right / to the left | `Ctrl+Alt+\` / `Ctrl+Alt+Shift+\` |
-| Split: above the tab to the right / below the tab to the left | `Ctrl+Alt+/` / `Ctrl+Alt+Shift+/` |
 | Swap the page with what shares its line in a split | `Ctrl+Alt+Enter` |
 | Turn that split: side by side ↔ one above the other | `Ctrl+Alt+Shift+Enter` |
 | Take the page out of a split, staying on the split | `Ctrl+Alt+Backspace` |
@@ -47,10 +45,14 @@ close it by itself. Closing Fermata always clears browsing data. After `Alt+Tab`
 Up to four tabs can share the page area: side by side, one above the other, or any
 mix (a 2×2 grid, four in a row, one large page beside two small ones).
 
-- The split shortcuts cut the active page in two, with the nearest tab in that
-  direction of the strip that is not already on screen. Nothing happens if there is
-  no such tab, with four pages on screen, or when the halves would be narrower than
-  300 px.
+- **Alt+click a tab** to put it to the right of the active page, as in Firefox;
+  **Alt+right-click** puts it below; add `Ctrl` (**Ctrl+Alt+click**,
+  **Ctrl+Alt+right-click**) for left and above. In a split, the active page is the one with the
+  frame (click a page first to choose it), and a tab already in the split moves
+  there. The pages in that row (or column) then share it equally: Alt+click two tabs
+  for three equal pages. If the active page shares its line the other way, it is cut
+  in half instead. With four pages on screen, or pages that would be narrower than
+  300 px, a toast says so instead.
 - The page you last clicked or typed in is the active tab: the address box, `Enter`,
   zoom and shortcuts all apply to it.
 - In the tab strip, a split's tabs sit next to each other in their order on screen,
@@ -60,21 +62,28 @@ mix (a 2×2 grid, four in a row, one large page beside two small ones).
   or the group of pages on the other side. Press it again to swap back.
   `Ctrl+Alt+Shift+Enter` turns that same split: side by side becomes one above the
   other, and back.
-- `Ctrl+Alt+Backspace` takes the active page out and keeps you on the split; the page
-  beside it takes its space, and the tab stays open in the strip. Closing a tab does
-  the same. Double-clicking a split tab pops the page out and shows it alone; the
+- `Ctrl+Alt+Backspace` takes the active page out and keeps you on the split; the other
+  pages of its row (or column) share its space, keeping their proportions (three
+  equal pages become two halves), and the tab stays open in the strip. Closing a tab
+  does the same. Double-clicking a split tab pops the page out and shows it alone; the
   rest stay a split.
 - Hovering a split tab shows the move cursor: it can be dragged onto the pages.
 - The focused page of a split has a thin light frame around it.
-- Dropping a tab on the outer edge of the page area stretches it along that whole
-  edge, beside every page: from A|B, dropping on the bottom edge puts it under both.
-- Dragging a line close to an edge closes the side it squeezes. Dragging a tab that
-  is already on screen onto another page's edge moves it there.
+- Dropping a tab on the **line** between two pages puts it there, and that row (or
+  column) is shared equally again. Dropping it on a page's edge cuts that page in
+  half instead.
+- Dropping a tab on the **outer edge** of the page area puts it along that whole
+  edge, beside every page, also with equal shares: from A|B, the right edge gives
+  three equal columns, the bottom edge puts it under both, at half the height.
+- Tabs already on screen can be dropped in all these places too: they move there,
+  and the pages they leave share their space.
+- Dragging a line close to an edge closes the side it squeezes.
 - Dropping a tab in the **middle** of a page (the preview covers the whole page)
   swaps the two; a tab that was not on screen takes that page's place instead, and
   the page's tab leaves the split.
 - Dragging a split tab out of its group and dropping it on the tab strip takes it
-  out of the split, keeping you on the split.
+  out of the split, keeping you on the split; dropped on another tab, it takes that
+  tab's place.
 - Switching to a tab outside the split shows that tab alone; switching back to any
   of its tabs shows the split again.
 - A split counts as one tab towards **Tabs kept in RAM**, so every page in it stays
@@ -103,8 +112,17 @@ mix (a 2×2 grid, four in a row, one large page beside two small ones).
   kept only in memory, at most 200 pages, and closing Fermata forgets it.
 - **`Ctrl+B`** does the same with the bookmarks, and **`Ctrl+J`** with this
   session's downloads (`Enter` or a click opens the file; `Shift+Enter` or a
-  right-click shows it in its folder). In any of these lists, `Shift+Delete` removes
+  right-click shows it in its folder). A download still saving shows how far it got
+  ("45% of 120.3 MB"); `Enter` or a click on it offers to cancel it. A failed one
+  says why ("Failed: connection lost"). While saving, the file is named
+  `name.part`, and gets its name once complete, so an unfinished file is never taken
+  for the real one. Closing the tab that started a download does not stop it. In any of these lists, `Shift+Delete` removes
   the marked entry: a bookmark is deleted, a download's file stays where it is.
+- Closing Fermata while downloads are saving asks first, since closing cancels them.
+- **After a crash** (or Windows restarting with Fermata open), the next start says how
+  many tabs were open; `Ctrl+Shift+T` or **Reopen N tabs from last time** at the top
+  of the settings menu brings them back. They wait asleep, so only the one that was
+  active loads. Isolated tabs are not brought back.
 - **`Ctrl+D`** bookmarks the page, or removes its bookmark. Bookmarks are kept in
   `bookmarks.txt` next to `preferences.json`, one address and title per line.
   **Import bookmarks…** in the menu adds those of a bookmarks file exported from any
@@ -153,8 +171,10 @@ while the main window shows other tabs: a chat, music or a stream you keep in vi
   another tab there sends the first one back as a background tab.
 - **Dragging a tab out of the window** does the same as `Ctrl+Alt+P`: the window
   appears as soon as the pointer leaves the main window and follows it until the
-  button is let go. Bringing it back over the main window before letting go returns
-  the tab.
+  button is let go. Bringing it back over the main window before letting go hides
+  the window again and the tab drags like any other: let go on the tab strip and it
+  returns there, in that place; on the pages, it splits as any dropped tab (the
+  preview shows where). Let go anywhere else and it stays in picture-in-picture.
 - The window has no buttons. Its top strip shows the tab like the active tab in the
   toolbar (dot, hollow while loading, and title) and moves the window; its edges
   resize it.
@@ -188,7 +208,9 @@ reads the page's state once a second; it reads nothing otherwise.
 
 ## Mouse
 
-- **Click** a tab to switch to it; **middle-click** it to close it.
+- **Click** a tab to switch to it; **middle-click** it to close it; **Alt+click** it
+  to put it beside the active page, **Alt+right-click** to put it below, with `Ctrl`
+  for left and above (see Split view).
 - **Double-click empty top-bar space** to open a new tab. At least 48 px after the
   last tab, before the settings icon, always stays empty for this, however many tabs
   are open.
@@ -211,32 +233,40 @@ reads the page's state once a second; it reads nothing otherwise.
   the address box. Each tab keeps its own zoom, even after it sleeps, until Fermata closes.
 - **Drag a tab onto a page** to split: a see-through preview shows the half it will
   take, towards the nearest edge. In the middle of a page of a split, the preview
-  covers the whole page and the drop swaps the two. On the outer edge of the page
-  area, the preview covers a whole strip and the tab goes beside every page. Drop a split tab back on the
-  strip, outside its group, to take it out; double-click it to pop it out and show
+  covers the whole page and the drop swaps the two. On the line between two pages,
+  the tab goes there and that row is shared equally. On the outer edge of the page
+  area, the tab goes along that edge, beside every page, at an equal share. Drop a
+  split tab back on the strip, outside its group, to take it out; double-click it to pop it out and show
   it alone. **Drag the line** between split pages to resize
   them; dragging it close to an edge ends the split.
 - **Drag a tab along the strip** to reorder it; it takes the place of the tab under
-  the pointer. Tabs of a split stay together.
+  the pointer. Over a split's group it goes past the whole group, on the side of the
+  group's middle the pointer is on: tabs of a split stay together.
 - Tabs shrink as more open, down to their dot and the first few letters of the
   title (a shrunk tab drops its sound bars); past that the strip scrolls.
 - **Scroll wheel** over the tab strip slides it sideways, only when there are more
   tabs than fit.
 - **Drag** the top bar to move the window.
-- **Settings icon** opens the menu. At the top: bookmark this page, the bookmarks,
-  history and downloads lists, **Keep this site signed in** and, after strict HTTPS
-  refused the page, **Allow this site without HTTPS** (see [PRIVACY.md](PRIVACY.md)).
+- **Settings icon** opens the menu. At the top, **Shortcuts** lists every action with
+  its key, for when the key is not known: new tab, new isolated tab, reopen closed
+  tab; bookmark this page, the bookmarks, history and downloads lists; find in page,
+  copy page address, picture-in-picture, mute, notes, fill a login from KeePassXC and
+  developer tools. Then **Keep this site signed in** and, after strict HTTPS refused
+  the page, **Allow this site without HTTPS** (see [PRIVACY.md](PRIVACY.md)).
   Then the settings, in groups: the **Search engine** (DuckDuckGo, Brave Search,
-  Startpage, Mullvad Leta, Mojeek, and a self-hosted engine first); **Privacy**
+  Startpage, Mullvad Leta, Mojeek, and a self-hosted engine first); the **Theme**
+  (following Windows, light or dark); **Privacy**
   (blocking with uBlock Origin Lite, resisting fingerprinting, forgetting sites that
   are not open in a tab, no referrer to other sites, hiding from screenshots and
-  screen sharing, permissions refused without asking, and the site exceptions: sites
+  screen sharing, clearing copies after 10 seconds, permissions refused without asking, and the site exceptions: sites
   kept signed in or allowed without HTTPS, and remembered permission answers;
   choosing one undoes it); **Connection** (encrypted DNS, strict HTTPS, falling back
-  when a service is down); **Pages** (JavaScript, the right-click menu on pages, answering age checks as an
-  adult);
-  **Performance** (tabs kept in RAM, software rendering). At the bottom: **Import bookmarks…** and **Set as
-  default browser…**. A choice applies and saves at once. A setting changed from its
+  when a service is down); **Pages** (JavaScript, the right-click menu on pages, playing
+  DRM-protected media);
+  **Performance** (tabs kept in RAM, software rendering). Then **Import bookmarks…** and **Set as
+  default browser…**. At the bottom: **Fermata *version* — latest
+  release…**, which opens the GitHub release page in a new tab to compare (Fermata
+  never checks for updates by itself). A choice applies and saves at once. A setting changed from its
   default shows a `•` after its name (submenus too, when anything inside differs).
   Menus follow Fermata's dark look.
 
@@ -255,7 +285,7 @@ reads the page's state once a second; it reads nothing otherwise.
 | Pause / play a tab's sound | — | Click the dot of a tab with sound |
 | Tab volume down / up 10% | — | Click its small / big sound bar |
 | Zoom the page | `Ctrl+plus` / `Ctrl+minus`, `Ctrl+0` | `Ctrl+scroll` |
-| Split the page | `Ctrl+Alt+\`, `Ctrl+Alt+/` (`Shift` for the other side) | Drag a tab onto the page |
+| Split the page | — | Alt+click / Alt+right-click a tab, or drag it onto the page |
 | Pop a page out and show it | — | Double-click its tab |
 | Span a whole edge | — | Drop a tab on the outer edge of the page area |
 | Picture-in-picture / back | `Ctrl+Alt+P` | Drag a tab out of the window / double-click the strip |
@@ -299,10 +329,6 @@ Shortcuts have no Settings control. Edit the `shortcuts` section of
   "customize": "Ctrl+,",
   "fillLogin": "Ctrl+Shift+L",
   "devTools": "F12",
-  "splitRight": "Ctrl+Alt+\\",
-  "splitLeft": "Ctrl+Alt+Shift+\\",
-  "splitBelow": "Ctrl+Alt+/",
-  "splitAbove": "Ctrl+Alt+Shift+/",
   "leaveSplit": "Ctrl+Alt+Backspace",
   "pictureInPicture": "Ctrl+Alt+P",
   "find": "Ctrl+F",

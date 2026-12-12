@@ -52,6 +52,8 @@ pub enum Action {
     /// A new tab with its own cookie jar, like a private window.
     NewIsolatedTab,
     ReopenTab,
+    /// Reopens the tabs a crash left (see `recovery`).
+    ReopenLeft,
     Activate(u64),
     Close(u64),
     CloseActive,
@@ -71,20 +73,12 @@ pub enum Action {
     WarmUp,
     /// Typing ended without opening anything; the hidden view is dropped again.
     CoolDown,
-    /// Cuts the active tab's side in two, with the nearest tab not on screen on one side
-    /// of it in the strip (`after`: right; shown right of or below it).
-    Split {
-        side_by_side: bool,
-        after: bool,
-    },
     /// A tab dragged onto a page: the two share the page area.
     SplitWith {
         target: u64,
         dragged: u64,
         side_by_side: bool,
         after: bool,
-        /// Along the whole edge of the page area, beside every page of the split.
-        span: bool,
     },
     /// Takes a tab (the active one if `None`) out of the split; the tab beside it takes
     /// its space.
@@ -197,22 +191,6 @@ pub fn shortcut(name: &str, from: Option<u64>) {
         "reopenTab" => Action::ReopenTab,
         "fillLogin" => return crate::keepass::fill(),
         "devTools" => return open_dev_tools(),
-        "splitRight" => Action::Split {
-            side_by_side: true,
-            after: true,
-        },
-        "splitLeft" => Action::Split {
-            side_by_side: true,
-            after: false,
-        },
-        "splitBelow" => Action::Split {
-            side_by_side: false,
-            after: true,
-        },
-        "splitAbove" => Action::Split {
-            side_by_side: false,
-            after: false,
-        },
         "leaveSplit" => Action::LeaveSplit(None),
         "swapSplit" => Action::SwapSplit,
         "turnSplit" => Action::TurnSplit,
@@ -239,10 +217,16 @@ fn perform_inner(action: Action) -> Result<(), String> {
             toolbar::focus_address();
         }
         Action::ReopenTab => {
-            if let Some(url) = state::with(|browser| browser.closed.pop()).flatten() {
-                open_tab(&url, None)?;
+            match state::with(|browser| browser.closed.pop()).flatten() {
+                Some(url) => {
+                    open_tab(&url, None)?;
+                }
+                // Before any tab was closed, the tabs from last time, if a crash left some.
+                None if crate::recovery::waiting() > 0 => reopen_left()?,
+                None => {}
             }
         }
+        Action::ReopenLeft => reopen_left()?,
         Action::Activate(id) => activate(id)?,
         Action::Close(id) => close_tab(id, true),
         Action::CloseActive => {
@@ -282,24 +266,12 @@ fn perform_inner(action: Action) -> Result<(), String> {
             }
         }
         Action::CoolDown => close_empty_views(true),
-        Action::Split {
-            side_by_side,
-            after,
-        } => split_active(side_by_side, after)?,
         Action::SplitWith {
             target,
             dragged,
             side_by_side,
             after,
-            span: false,
         } => place(target, dragged, side_by_side, after, dragged)?,
-        Action::SplitWith {
-            dragged,
-            side_by_side,
-            after,
-            span: true,
-            ..
-        } => span(dragged, side_by_side, after, dragged)?,
         Action::LeaveSplit(id) => leave_split(id)?,
         Action::PopOut(id) => pop_out(id)?,
         Action::Pip(id) => picture_in_picture(id)?,
@@ -326,61 +298,6 @@ fn perform_inner(action: Action) -> Result<(), String> {
         Action::CloseSide { path, keep_first } => close_side(&path, keep_first)?,
     }
     Ok(())
-}
-
-/// Splits the active tab's side with the nearest tab in that direction of the strip that
-/// is not on screen yet. Nothing happens without one, with four pages on screen, or
-/// when the side is too small to cut.
-fn split_active(side_by_side: bool, after: bool) -> Result<(), String> {
-    let Some(active) = active_id() else {
-        return Ok(());
-    };
-    let partner = state::with(|browser| {
-        let on_screen = shown_ids(browser);
-        let index = browser.tabs.iter().position(|tab| tab.id == active)?;
-        let free = |tab: &&Tab| !on_screen.contains(&tab.id);
-        let found = if after {
-            browser.tabs[index + 1..].iter().find(free)
-        } else {
-            browser.tabs[..index].iter().rev().find(free)
-        };
-        found.map(|tab| tab.id)
-    })
-    .flatten();
-    match partner {
-        Some(partner) => place(active, partner, side_by_side, after, active),
-        None => Ok(()),
-    }
-}
-
-/// Puts `new` along a whole edge of the page area, beside every page of the shown split
-/// (`after`: right or bottom), and activates `focus`.
-fn span(new: u64, side_by_side: bool, after: bool, focus: u64) -> Result<(), String> {
-    if !split::can_span(side_by_side) {
-        return Ok(());
-    }
-    let placed = state::with(|browser| {
-        let mut layout = browser.shown_split()?.clone();
-        if layout.has(new) {
-            layout = layout.without(new)?;
-        }
-        if layout.tabs().len() >= split::MAX_PAGES {
-            return None;
-        }
-        browser.split = Some(layout.wrap(new, side_by_side, after));
-        gather(browser);
-        Some(())
-    })
-    .flatten();
-    if placed.is_none() {
-        return Ok(());
-    }
-    // A tab dragged from the picture-in-picture window joins the split.
-    bring_back(new);
-    leave_fullscreen();
-    resize_views();
-    window::repaint();
-    activate(focus)
 }
 
 /// Cuts `target`'s side in two, `new` right of or below it when `after`, and activates
@@ -419,6 +336,69 @@ fn place(target: u64, new: u64, side_by_side: bool, after: bool, focus: u64) -> 
     resize_views();
     window::repaint();
     activate(focus)
+}
+
+/// Alt+click on a tab puts it right of the active page (in a split, the one with the
+/// frame), Alt+right-click below it, as in Firefox; with Ctrl too, left of or above it
+/// (`after` false). That row or column is evened out (see `Pane::insert_even`). A tab
+/// already in the split moves there.
+pub fn split_beside(target: u64, id: u64, side_by_side: bool, after: bool) {
+    arrange(id, side_by_side, |layout| {
+        layout.insert_even(target, id, side_by_side, after)
+    });
+}
+
+/// Shows a layout a dropped tab made (see `split::drop_at`, which checked it fits).
+pub fn show_layout(layout: Pane, id: u64) {
+    state::with(|browser| {
+        browser.split = Some(layout);
+        gather(browser);
+    });
+    joined(id);
+}
+
+/// Changes the layout on screen to take `id` (the active tab alone counts as a layout
+/// of one), or says why it cannot: four pages already, or a page would get narrower
+/// than the minimum.
+fn arrange(id: u64, side_by_side: bool, change: impl FnOnce(&mut Pane) -> bool) {
+    let result = state::with(|browser| {
+        let active = browser.active()?.id;
+        let mut layout = browser.shown_split().cloned().unwrap_or(Pane::Tab(active));
+        if layout.has(id) {
+            layout = layout.without(id)?;
+        }
+        if layout.tabs().len() >= split::MAX_PAGES {
+            return Some(Err("A split holds up to four pages"));
+        }
+        let mut next = layout.clone();
+        if !change(&mut next) || !split::fits(&layout, &next, side_by_side) {
+            return Some(Err(
+                "No room for another page there: widen the window or close a page",
+            ));
+        }
+        browser.split = Some(next);
+        gather(browser);
+        Some(Ok(()))
+    })
+    .flatten();
+    match result {
+        Some(Ok(())) => joined(id),
+        Some(Err(reason)) => toolbar::toast(reason),
+        None => {}
+    }
+}
+
+/// After `id` joined the split on screen: lays the pages out and activates it.
+fn joined(id: u64) {
+    // A tab from the picture-in-picture window joins the split.
+    bring_back(id);
+    leave_fullscreen();
+    resize_views();
+    window::repaint();
+    if let Err(error) = activate(id) {
+        toolbar::toast(&error);
+    }
+    toolbar::refresh();
 }
 
 /// Swaps or turns the split the active tab sits in (see `Pane::swap_beside` and
@@ -806,14 +786,62 @@ fn active_id() -> Option<u64> {
 }
 
 /// Whether any tab has a view or is waiting for one; the engine runs only while so.
+/// Whether the engine is needed: a tab has a view, or a download is saving.
 pub fn has_views() -> bool {
-    state::with(|browser| browser.tabs.iter().any(Tab::has_view)).unwrap_or(false)
+    privacy::downloads_saving() > 0
+        || state::with(|browser| browser.tabs.iter().any(Tab::has_view)).unwrap_or(false)
+}
+
+/// Downloads ended: the engine may stop if nothing else needs it.
+pub fn downloads_ended() {
+    if !has_views() {
+        engine::release_soon();
+    }
 }
 
 fn close_view(view: &View) {
     unsafe {
         let _ = view.controller.Close();
     }
+}
+
+/// Brings back the tabs a crash left, asleep, after the open ones; the one that was
+/// active is shown (and loads). An untouched new tab is closed, as they replace it.
+fn reopen_left() -> Result<(), String> {
+    let tabs = crate::recovery::take();
+    if tabs.is_empty() {
+        return Ok(());
+    }
+    let (show, empty) = state::with(|browser| {
+        let empty = match browser.tabs.as_slice() {
+            [tab] if tab.url == HOME_URL && !tab.has_view() => Some(tab.id),
+            _ => None,
+        };
+        let mut show = None;
+        for (url, title, active) in tabs {
+            let id = browser.next_id;
+            browser.next_id += 1;
+            let title = if title.is_empty() {
+                display_title_from_url(&url)
+            } else {
+                title
+            };
+            browser.tabs.push(Tab::new(id, url, title, false));
+            if active || show.is_none() {
+                show = Some(id);
+            }
+        }
+        (show, empty)
+    })
+    .ok_or("Browser state is unavailable.")?;
+    if let Some(id) = show {
+        activate(id)?;
+    }
+    if let Some(id) = empty {
+        close_tab(id, false);
+    }
+    toolbar::refresh();
+    Ok(())
 }
 
 /// Adds an active tab after `opener`, or at the end. Only tabs with a page get a view.
@@ -1044,6 +1072,24 @@ pub fn minimized(on: bool) {
     let want = on && quiet;
     if EFFICIENT.replace(want) != want {
         set_efficiency(want);
+        // The pages on screen are hidden from the engine too, as WebView2 advises for a
+        // minimized app: it stops drawing them and uses as little memory as it can, as
+        // for a tab in the background. They are shown again on restore.
+        let views = state::with(|browser| {
+            browser
+                .tabs
+                .iter()
+                .filter(|tab| tab.shown)
+                .filter_map(|tab| tab.live_view())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+        for view in views {
+            unsafe {
+                let _ = view.controller.SetIsVisible(!want);
+            }
+            set_memory_target(&view, want);
+        }
     }
 }
 
@@ -1173,6 +1219,43 @@ fn change_volume(id: u64, step: f64, to: Option<f64>) {
             toolbar::toast(&format!("Volume {percent}%"));
         }
     });
+}
+
+/// Moves a tab just past the split's group of tabs in the strip: after its last tab, or
+/// before its first.
+pub fn move_past_split(id: u64, after: bool) {
+    let moved = state::with(|browser| {
+        let group = browser.split.as_ref()?.tabs();
+        if group.contains(&id) {
+            return None;
+        }
+        let first = browser
+            .tabs
+            .iter()
+            .position(|tab| group.contains(&tab.id))?;
+        let last = browser
+            .tabs
+            .iter()
+            .rposition(|tab| group.contains(&tab.id))?;
+        let from = browser.tabs.iter().position(|tab| tab.id == id)?;
+        // Where it goes once taken out of the list.
+        let to = match (after, from < first) {
+            (true, true) => last,
+            (true, false) => last + 1,
+            (false, true) => first - 1,
+            (false, false) => first,
+        };
+        if to == from {
+            return None;
+        }
+        let tab = browser.tabs.remove(from);
+        browser.tabs.insert(to, tab);
+        Some(())
+    })
+    .flatten();
+    if moved.is_some() {
+        toolbar::refresh();
+    }
 }
 
 /// Moves a tab to where `target` is in the strip (after it when moving right, before it
@@ -1521,7 +1604,7 @@ pub fn toggle_keep_signed_in(site: &str) {
     }
     run(Action::Preferences(Box::new(config)));
     toolbar::toast(&if keeping {
-        format!("{site} stays signed in after Fermata closes")
+        format!("{site} stays signed in; only its cookies are kept")
     } else {
         format!("{site} is signed out when Fermata closes")
     });
@@ -1936,6 +2019,7 @@ fn close_tab(id: u64, remember: bool) {
             .find_map(Tab::live_view);
         Some((
             tab.live_view(),
+            tab.downloads > 0,
             next,
             forget,
             through,
@@ -1944,7 +2028,7 @@ fn close_tab(id: u64, remember: bool) {
         ))
     })
     .flatten();
-    let Some((view, next, forget, through, unsplit, was_pip)) = closed else {
+    let Some((view, downloading, next, forget, through, unsplit, was_pip)) = closed else {
         return;
     };
     if unsplit {
@@ -1954,7 +2038,13 @@ fn close_tab(id: u64, remember: bool) {
         privacy::forget_unopened_sites(through.as_ref().map(|view| &view.core));
     }
     if let Some(view) = view {
-        close_view(&view);
+        // A download the page started is followed through its view, so the view stays,
+        // hidden, until the download ends (see `privacy::check_downloads`).
+        if downloading {
+            privacy::keep_for_downloads(id, view);
+        } else {
+            close_view(&view);
+        }
     }
     if was_pip {
         pip::close();
@@ -2066,6 +2156,47 @@ fn search_template() -> String {
     }
 }
 
+/// Whether the self-hosted engine's address is still to be found: it is the default,
+/// or it is in use and could not be reached a moment ago (the engine moved).
+pub fn self_hosted_unknown() -> bool {
+    state::with(|browser| {
+        let config = &browser.config;
+        config.self_hosted_search_url == customization::DEFAULT_SELF_HOSTED_SEARCH_URL
+            || (config.self_hosted_search
+                && SEARCH_DOWN
+                    .get()
+                    .is_some_and(|at| at.elapsed() < SEARCH_DOWN_FOR))
+    })
+    .unwrap_or(false)
+}
+
+/// A SearXNG page on this PC or the home network was opened (see
+/// `privacy::detect_searxng`) while the self-hosted address was still to be found: its
+/// address is saved as the self-hosted one, once. The switch is left as it is.
+pub fn searxng_found(page: &str) {
+    let Some(address) = customization::self_hosted_from_page(page) else {
+        return;
+    };
+    let Some(mut config) = state::with(|browser| browser.config.clone()) else {
+        return;
+    };
+    if config.self_hosted_search_url == address || !self_hosted_unknown() {
+        return;
+    }
+    config.self_hosted_search_url = address;
+    let on = config.self_hosted_search;
+    if apply_preferences(config).is_ok() && on {
+        SEARCH_DOWN.set(None);
+        let shown = page
+            .split_once("://")
+            .map_or(page, |(_, rest)| rest)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        toolbar::toast(&format!("Self-hosted search now uses {shown}"));
+    }
+}
+
 /// A page could not be reached. If it was a search on the first engine and fallbacks
 /// are on, the same search opens on the fallback engine, which then takes searches for
 /// a few minutes.
@@ -2172,7 +2303,7 @@ fn navigate(id: u64, input: &str) -> Result<(), String> {
 /// Puts background tabs to sleep: those over the live limit, those idle for
 /// `SLEEP_AFTER`, and the oldest one while memory is low. Returns whether any slept.
 fn sleep_pass() -> bool {
-    let (views, kept) = state::with(|browser| {
+    let views = state::with(|browser| {
         let max_live = browser.config.performance.max_live_tabs;
         let mut candidates = browser
             .tabs
@@ -2180,22 +2311,8 @@ fn sleep_pass() -> bool {
             .filter(|tab| can_sleep(browser, tab))
             .map(|tab| (tab.id, idle_since(tab)))
             .collect::<Vec<_>>();
-        // Hidden pages kept for their typed text, counted while memory is low and
-        // nothing else can sleep (see `low_memory_notice`).
-        let typed_kept = || {
-            browser
-                .tabs
-                .iter()
-                .filter(|tab| tab.typed && !tab.shown && tab.has_view())
-                .count()
-        };
         if candidates.is_empty() {
-            let kept = if memory::is_under_pressure() {
-                typed_kept()
-            } else {
-                0
-            };
-            return (Vec::new(), kept);
+            return Vec::new();
         }
         candidates.sort_by_key(|(_, last_active)| *last_active);
         // The active tab counts even while its view is still being made, and the two
@@ -2250,10 +2367,9 @@ fn sleep_pass() -> bool {
                 tab.paused = false;
             }
         }
-        (views, 0)
+        views
     })
     .unwrap_or_default();
-    low_memory_notice(kept);
 
     for (id, view) in &views {
         // The page may have moved on from the address the tab last recorded.
@@ -2297,30 +2413,6 @@ pub fn page_loaded(id: u64, core: &ICoreWebView2) {
     }
 }
 
-thread_local! {
-    /// The low-memory notice was shown, and memory has not recovered since.
-    static LOW_MEMORY_NOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// While Windows reports low memory and the only background pages left to close hold
-/// typed text, says so once, so high memory use is not a mystery. Shown again only
-/// after memory has recovered in between.
-fn low_memory_notice(kept: usize) {
-    if !memory::is_under_pressure() {
-        LOW_MEMORY_NOTED.set(false);
-        return;
-    }
-    if kept == 0 || LOW_MEMORY_NOTED.get() {
-        return;
-    }
-    LOW_MEMORY_NOTED.set(true);
-    toolbar::toast(&if kept == 1 {
-        "Low memory: 1 tab is kept open for text you typed.".into()
-    } else {
-        format!("Low memory: {kept} tabs are kept open for text you typed.")
-    });
-}
-
 /// Since when a background tab has been idle: since it was last active, or last played
 /// sound if that was later.
 fn idle_since(tab: &Tab) -> Instant {
@@ -2360,20 +2452,11 @@ fn next_sleep_check() -> Option<Duration> {
             .filter(|tab| can_sleep(browser, tab))
             .map(idle_since)
             .min();
-        // Pages kept for their typed text cannot sleep, but low memory is still
-        // watched for while they are (see `low_memory_notice`).
-        let Some(oldest) = oldest else {
-            return browser
-                .tabs
-                .iter()
-                .any(|tab| tab.typed && !tab.shown && tab.has_view())
-                .then_some(PRESSURE_CHECK_EVERY);
-        };
-        Some(
+        oldest.map(|oldest| {
             (oldest + SLEEP_AFTER)
                 .saturating_duration_since(Instant::now())
-                .min(PRESSURE_CHECK_EVERY),
-        )
+                .min(PRESSURE_CHECK_EVERY)
+        })
     })
     .flatten()
 }
@@ -2511,7 +2594,8 @@ pub fn download_started(id: u64, name: &str) {
     toolbar::toast(&format!("Downloading {name}"));
 }
 
-pub fn download_finished(id: u64, name: &str, saved: bool) {
+/// `reason`: why it failed, empty if it was cancelled.
+pub fn download_finished(id: u64, name: &str, saved: bool, reason: &str) {
     state::with(|browser| {
         if let Some(tab) = browser.tab(id) {
             tab.downloads = tab.downloads.saturating_sub(1);
@@ -2519,8 +2603,10 @@ pub fn download_finished(id: u64, name: &str, saved: bool) {
     });
     toolbar::toast(&if saved {
         format!("Saved {name} to Downloads")
+    } else if reason.is_empty() {
+        format!("Download cancelled: {name}")
     } else {
-        format!("Download failed: {name}")
+        format!("Download failed ({reason}): {name}")
     });
     arm_sleep_timer();
 }
@@ -2710,7 +2796,7 @@ fn restart_engine() {
 fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
     let config_dir = state::with(|browser| browser.config_dir.clone()).unwrap_or_default();
     let saved = customization::save(&config_dir, config)?;
-    let (views, blocking_changed, restart, javascript_changed, menu_changed) =
+    let (views, blocking_changed, restart, javascript_changed, menu_changed, theme_changed) =
         state::with(|browser| {
             let old = &browser.config;
             let blocking_changed =
@@ -2718,6 +2804,7 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
             // These are read when the engine starts (see profile.rs), so it restarts.
             let restart = old.performance.software_rendering
                 != saved.performance.software_rendering
+                || old.webpage.drm != saved.webpage.drm
                 || old.privacy.encrypted_dns != saved.privacy.encrypted_dns
                 || (saved.privacy.encrypted_dns
                     && old.privacy.fallbacks != saved.privacy.fallbacks)
@@ -2726,6 +2813,7 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 || old.privacy.resist_fingerprinting != saved.privacy.resist_fingerprinting;
             let javascript_changed = old.webpage.javascript != saved.webpage.javascript;
             let menu_changed = old.webpage.context_menu != saved.webpage.context_menu;
+            let theme_changed = old.theme != saved.theme;
             browser.set_config(saved.clone());
             let views = browser
                 .tabs
@@ -2738,9 +2826,13 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 restart,
                 javascript_changed,
                 menu_changed,
+                theme_changed,
             )
         })
         .ok_or("Browser state is unavailable.")?;
+    if theme_changed {
+        toolbar::theme_changed();
+    }
     window::hide_from_capture(saved.privacy.hide_from_capture);
     for view in &views {
         if blocking_changed {
@@ -2748,6 +2840,9 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 &view.core,
                 saved.privacy.aggressive_ad_tracker_blocking,
             );
+        }
+        if theme_changed {
+            privacy::set_color_scheme(&view.core);
         }
         if menu_changed {
             unsafe {

@@ -1,6 +1,7 @@
-//! Copies are cleared from the clipboard after 10 seconds, as KeePassXC does with
-//! passwords, and when Fermata closes, unless something else was copied since. That
-//! covers addresses copied from the address bar and text copied in pages.
+//! With "Clear copies after 10 seconds" on, copies are cleared from the clipboard after
+//! 10 seconds, as KeePassXC does with passwords, and when Fermata closes, unless
+//! something else was copied since. That covers addresses copied from the address bar
+//! and text copied in pages.
 //!
 //! Copies are kept out of Windows' clipboard history (Win+V), cloud clipboard sync and
 //! clipboard managers by marking them with Windows' exclusion formats, so Windows never
@@ -233,8 +234,12 @@ pub fn from_base64(text: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Starts the clearing timer for what the clipboard holds now.
+/// Starts the clearing timer for what the clipboard holds now, if copies are cleared.
 fn remember() {
+    if !state::with(|browser| browser.config.privacy.clear_copies).unwrap_or(false) {
+        OWN.set(0);
+        return window::kill_timer(window::CLIPBOARD_TIMER);
+    }
     OWN.set(unsafe { GetClipboardSequenceNumber() });
     window::set_timer(window::CLIPBOARD_TIMER, CLEAR_AFTER_MS);
 }

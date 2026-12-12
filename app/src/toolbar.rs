@@ -70,8 +70,8 @@ mod native {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
-        TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_RETURN,
-        VK_SHIFT, VK_UP,
+        TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_MENU,
+        VK_RETURN, VK_SHIFT, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -114,7 +114,7 @@ mod native {
         static WARM_SENT: Cell<bool> = const { Cell::new(false) };
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     struct Palette {
         ink: u32,
         muted: u32,
@@ -122,9 +122,11 @@ mod native {
         shell: u32,
         panel: u32,
         active_tab: u32,
+        /// Windows' high contrast: lines and the active tab are outlined in full ink,
+        /// since its colours cannot be blended.
+        contrast: bool,
     }
 
-    /// Fermata's only colours: the theme is fixed dark.
     const DARK: Palette = Palette {
         ink: 0xf1f1f1,
         muted: 0xa9a9a9,
@@ -132,6 +134,17 @@ mod native {
         shell: 0x171717,
         panel: 0x1d1d1d,
         active_tab: 0x252525,
+        contrast: false,
+    };
+
+    const LIGHT: Palette = Palette {
+        ink: 0x1a1a1a,
+        muted: 0x575757,
+        faint: 0x878787,
+        shell: 0xebebeb,
+        panel: 0xf7f7f7,
+        active_tab: 0xffffff,
+        contrast: false,
     };
 
     impl Palette {
@@ -140,8 +153,88 @@ mod native {
         }
 
         fn stroke(&self) -> u32 {
-            mix(self.ink, self.shell, 15)
+            if self.contrast {
+                self.ink
+            } else {
+                mix(self.ink, self.shell, 15)
+            }
         }
+    }
+
+    thread_local! {
+        static THEME: Cell<Palette> = const { Cell::new(DARK) };
+    }
+
+    /// The colours in use (see `read_theme`).
+    fn palette() -> Palette {
+        THEME.get()
+    }
+
+    /// Windows' high-contrast colours when that is on; otherwise the theme chosen in the
+    /// menu, by default light or dark as Windows is set for apps (Settings →
+    /// Personalization → Colors).
+    fn read_theme() -> Palette {
+        use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+        let mut contrast = HIGHCONTRASTW {
+            cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+            ..Default::default()
+        };
+        let high = unsafe {
+            SystemParametersInfoW(
+                SPI_GETHIGHCONTRAST,
+                contrast.cbSize,
+                Some(&mut contrast as *mut _ as *mut std::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        }
+        .is_ok()
+            && contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
+        if high {
+            let system = |index| {
+                let bgr = unsafe { GetSysColor(index) };
+                ((bgr & 0xff) << 16) | (bgr & 0xff00) | ((bgr >> 16) & 0xff)
+            };
+            let ink = system(COLOR_WINDOWTEXT);
+            let shell = system(COLOR_WINDOW);
+            return Palette {
+                ink,
+                muted: ink,
+                faint: system(COLOR_GRAYTEXT),
+                shell,
+                panel: shell,
+                active_tab: shell,
+                contrast: true,
+            };
+        }
+        if light_chosen() {
+            LIGHT
+        } else {
+            DARK
+        }
+    }
+
+    /// Whether the theme in use is light (high contrast aside).
+    pub fn light_chosen() -> bool {
+        use crate::customization::Theme;
+        match state::with(|browser| browser.config.theme).unwrap_or_default() {
+            Theme::Light => true,
+            Theme::Dark => false,
+            Theme::Windows => crate::window::apps_use_light_theme(),
+        }
+    }
+
+    /// Windows' colours changed: everything Fermata draws is drawn again in the new ones.
+    pub fn theme_changed() {
+        crate::set_menu_theme();
+        let theme = read_theme();
+        if THEME.replace(theme) == theme {
+            return;
+        }
+        with(|ui| unsafe {
+            let old = std::mem::replace(&mut ui.panel_brush, CreateSolidBrush(color(theme.panel)));
+            let _ = DeleteObject(old.into());
+        });
+        crate::window::redraw_all();
     }
 
     /// `percent` of `a` over `b`, like CSS `color-mix`.
@@ -401,7 +494,7 @@ mod native {
         dot: u32,
         dpi: u32,
     ) -> SoundZones {
-        let palette = DARK;
+        let palette = palette();
         let s = |value: f64| px(dpi, value);
         let center_y = (area.top + area.bottom) / 2;
         // Clear of the ring an active or isolated tab's dot has (13 px across).
@@ -491,6 +584,7 @@ mod native {
     /// Shows the current tabs and address.
     pub fn refresh() {
         post(WM_TABS);
+        crate::recovery::changed();
         crate::pip::repaint();
         crate::glance::repaint();
     }
@@ -505,7 +599,7 @@ mod native {
         empty: &str,
         dpi: u32,
     ) {
-        let palette = DARK;
+        let palette = palette();
         let s = |value: f64| px(dpi, value);
         let row_height = s(f64::from(crate::panel::ROW));
         let pad = s(f64::from(crate::panel::PAD));
@@ -539,7 +633,16 @@ mod native {
                 };
                 let marked = highlight == Some(index);
                 let background = if marked {
-                    rounded(ui, dc, line, s(9.0), palette.raised(), None, palette.panel);
+                    let outline = palette.contrast.then(|| (palette.ink, s(1.0).max(1)));
+                    rounded(
+                        ui,
+                        dc,
+                        line,
+                        s(9.0),
+                        palette.raised(),
+                        outline,
+                        palette.panel,
+                    );
                     palette.raised()
                 } else {
                     palette.panel
@@ -604,7 +707,7 @@ mod native {
         dpi: u32,
         pip: bool,
     ) {
-        let palette = DARK;
+        let palette = palette();
         let background = palette.active_tab;
         let s = |value: f64| px(dpi, value);
         let tab = state::with(|browser| {
@@ -692,7 +795,7 @@ mod native {
     /// has them), the volume as a slider, and the level (or "Muted"), which mutes when
     /// clicked.
     pub fn paint_pip_player(dc: HDC, area: RECT, view: PlayerView, dpi: u32) -> PlayerZones {
-        let palette = DARK;
+        let palette = palette();
         let s = |value: f64| px(dpi, value);
         let background = palette.shell;
         let tab = state::with(|browser| {
@@ -1087,19 +1190,93 @@ mod native {
         }
     }
 
+    /// What a screen reader sees of the toolbar (see `uia`): the tab strip's area, then
+    /// each part with its name, state and place on screen. Empty while the toolbar is
+    /// busy (a re-entrant call).
+    pub fn accessible() -> (RECT, Vec<crate::uia::Item>) {
+        use crate::uia::{Item, Part};
+        with(|ui| unsafe {
+            let mut origin = POINT::default();
+            let _ = ClientToScreen(ui.hwnd, &mut origin);
+            let screen = |rect: &RECT| RECT {
+                left: rect.left + origin.x,
+                top: rect.top + origin.y,
+                right: rect.right + origin.x,
+                bottom: rect.bottom + origin.y,
+            };
+            let layout = layout(ui.width, ui.dpi);
+            let mut items: Vec<Item> = ui
+                .tabs
+                .iter()
+                .zip(&ui.tab_rects)
+                .map(|(tab, rect)| {
+                    let mut status = Vec::new();
+                    if tab.loading {
+                        status.push("loading");
+                    }
+                    if tab.sleeping {
+                        status.push("asleep");
+                    }
+                    if tab.audible && !tab.muted {
+                        status.push("playing sound");
+                    }
+                    if tab.muted {
+                        status.push("muted");
+                    }
+                    if tab.isolated {
+                        status.push("isolated");
+                    }
+                    if tab.paired {
+                        status.push("split");
+                    }
+                    Item {
+                        part: Part::Tab(tab.id),
+                        name: tab_title(tab).to_owned(),
+                        status: status.join(", "),
+                        rect: screen(rect),
+                        selected: tab.active,
+                        offscreen: rect.right <= layout.tabs.left || rect.left >= layout.tabs.right,
+                    }
+                })
+                .collect();
+            let maximized = IsZoomed(crate::window::hwnd()).as_bool();
+            for (part, name, rect) in [
+                (Part::Settings, "Settings", &layout.settings),
+                (Part::Minimize, "Minimize", &layout.controls[0]),
+                (
+                    Part::Maximize,
+                    if maximized { "Restore" } else { "Maximize" },
+                    &layout.controls[1],
+                ),
+                (Part::Close, "Close", &layout.controls[2]),
+            ] {
+                items.push(Item {
+                    part,
+                    name: name.to_owned(),
+                    status: String::new(),
+                    rect: screen(rect),
+                    selected: false,
+                    offscreen: false,
+                });
+            }
+            (screen(&layout.tabs), items)
+        })
+        .unwrap_or_default()
+    }
+
     /// The toolbar height in physical pixels at the window's display scale.
     pub fn height_px() -> i32 {
         hwnd_of(&ROOT).map_or(56, |root| px(unsafe { GetDpiForWindow(root) }, HEIGHT))
     }
 
     fn shell() -> u32 {
-        DARK.shell
+        palette().shell
     }
 
     /// The window color behind the toolbar, which is all an empty tab shows.
     /// The notes' font and colours: font, ink, panel, border, and a panel brush.
     pub fn notes_style() -> Option<(HFONT, COLORREF, COLORREF, COLORREF, HBRUSH)> {
-        let palette = DARK;
+        let palette = palette();
         with(|ui| {
             (
                 ui.address_font,
@@ -1117,18 +1294,20 @@ mod native {
 
     /// The line between split pages, like the toolbar's bottom edge.
     pub fn line_color() -> COLORREF {
-        color(DARK.stroke())
+        color(palette().stroke())
     }
 
     /// The frame around the focused page of a split.
     pub fn focus_color() -> COLORREF {
-        color(mix(DARK.ink, DARK.shell, 45))
+        let palette = palette();
+        color(mix(palette.ink, palette.shell, 45))
     }
 
     /// The drop preview's colour (drawn see-through): a middle gray that shows over both
     /// light and dark pages.
     pub fn preview_color() -> COLORREF {
-        color(mix(DARK.ink, DARK.shell, 50))
+        let palette = palette();
+        color(mix(palette.ink, palette.shell, 50))
     }
 
     /// What a new tab view shows before its page paints.
@@ -1167,6 +1346,7 @@ mod native {
 
     /// Creates the toolbar inside the main window.
     pub fn create(root: HWND) -> Result<(), String> {
+        THEME.set(read_theme());
         unsafe {
             let instance = HINSTANCE(
                 GetModuleHandleW(None)
@@ -1230,7 +1410,7 @@ mod native {
                 address_height: 0,
                 tab_font: HFONT::default(),
                 toast_font: HFONT::default(),
-                panel_brush: CreateSolidBrush(color(DARK.panel)),
+                panel_brush: CreateSolidBrush(color(palette().panel)),
                 tabs: Vec::new(),
                 tab_rects: Vec::new(),
                 scroll: 0,
@@ -1366,6 +1546,11 @@ mod native {
         let x = (lparam.0 & 0xffff) as u16 as i16 as i32;
         let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
         match message {
+            WM_GETOBJECT => {
+                if let Some(result) = crate::uia::get_object(hwnd, wparam, lparam) {
+                    return result;
+                }
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_PAINT => {
                 paint(hwnd);
@@ -1398,7 +1583,7 @@ mod native {
             }
             WM_CTLCOLOREDIT => {
                 if let Some(brush) = with(|ui| ui.panel_brush) {
-                    let palette = DARK;
+                    let palette = palette();
                     let dc = HDC(wparam.0 as *mut _);
                     SetTextColor(dc, color(palette.ink));
                     SetBkColor(dc, color(palette.panel));
@@ -1476,6 +1661,24 @@ mod native {
                 .flatten();
                 if let Some((hit, id)) = found {
                     sound_click(id, hit, true);
+                    return LRESULT(0);
+                }
+                // Alt+right-click puts the tab below the active page, with Ctrl above it
+                // (see Alt+click).
+                if GetKeyState(VK_MENU.0 as i32) < 0 {
+                    let tab = with(|ui| match hit_at(ui, x, y) {
+                        Hit::Tab(index) => ui.tabs.get(index).map(|tab| tab.id),
+                        _ => None,
+                    })
+                    .flatten();
+                    let active =
+                        state::with(|browser| browser.active().map(|tab| tab.id)).flatten();
+                    if let (Some(id), Some(target)) = (tab, active) {
+                        if id != target {
+                            let before = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                            browser::split_beside(target, id, false, !before);
+                        }
+                    }
                 }
                 return LRESULT(0);
             }
@@ -1556,6 +1759,7 @@ mod native {
             WM_TOAST => {
                 let text = PENDING_TOAST.with(|pending| pending.borrow_mut().take());
                 if let Some(text) = text {
+                    crate::uia::announce(hwnd, &text);
                     with(|ui| ui.toast = Some(text));
                     SetTimer(Some(hwnd), TOAST_TIMER, TOAST_FOR_MS, None);
                     invalidate(hwnd);
@@ -1636,11 +1840,15 @@ mod native {
         let mut window = RECT::default();
         let _ = GetWindowRect(crate::window::hwnd(), &mut window);
         let torn = with(|ui| ui.torn).unwrap_or(false);
+        let back = inside(&window, point.x, point.y);
         if torn {
-            crate::pip::follow_pointer(point);
-            return;
+            crate::pip::follow_pointer(point, !back);
+            if !back {
+                crate::split::show_preview(None);
+                return;
+            }
         }
-        if !inside(&window, point.x, point.y) {
+        if !back {
             // Out of the window: the tab goes to picture-in-picture at once, and the
             // window follows the pointer.
             // The move is queued, so the window follows from the next pointer move on.
@@ -1663,15 +1871,32 @@ mod native {
             };
             let target = ui.tabs.get(index)?;
             let dragged = ui.tabs.iter().find(|tab| tab.id == id)?;
-            // Tabs of a split move with their group, not one by one.
-            Some((target.id != id && !target.grouped && !dragged.grouped).then_some(target.id))
+            // A split's own tabs keep their order on screen; dropped outside the group
+            // they leave it (see `left_up`).
+            if target.id == id || dragged.grouped {
+                return Some(None);
+            }
+            if target.grouped {
+                // Over a split's group, the tab goes past the whole group, on the side
+                // of its middle the pointer is on (so it does not jump back and forth).
+                let Some(group) = ui.group else {
+                    return Some(None);
+                };
+                return Some(Some((
+                    target.id,
+                    Some(client.x > (group.left + group.right) / 2),
+                )));
+            }
+            Some(Some((target.id, None)))
         })
         .flatten();
         match over {
             Some(target) => {
                 crate::split::show_preview(None);
-                if let Some(target) = target {
-                    browser::move_tab(id, target);
+                match target {
+                    Some((_, Some(after))) => browser::move_past_split(id, after),
+                    Some((target, None)) => browser::move_tab(id, target),
+                    None => {}
                 }
             }
             None => crate::split::show_preview(crate::split::drop_at(id, point).as_ref()),
@@ -1760,26 +1985,62 @@ mod native {
             let _ = ReleaseCapture();
         }
         if let (Some((id, _, true)), true) = (drag, torn) {
-            // Torn off into picture-in-picture: dropped back over the main window, it
-            // returns there.
+            // Torn off into picture-in-picture, then dragged back: dropped on the strip,
+            // it returns as a tab where it was dropped (the strip already moved it); on
+            // the pages, it splits as any dragged tab. Anywhere else it stays.
             let mut point = POINT::default();
             let mut window = RECT::default();
             let _ = GetCursorPos(&mut point);
             let _ = GetWindowRect(crate::window::hwnd(), &mut window);
-            if inside(&window, point.x, point.y) && crate::browser::pip_tab() == Some(id) {
-                browser::run(Action::Pip(Some(id)));
+            let on_strip = inside(&window, point.x, point.y)
+                && with(|ui| y >= 0 && y < px(ui.dpi, HEIGHT)).unwrap_or(false);
+            let in_pip = crate::browser::pip_tab() == Some(id);
+            let drop = (!on_strip)
+                .then(|| crate::split::drop_at(id, point))
+                .flatten();
+            if in_pip && (on_strip || drop.is_some()) {
+                if drop.is_some() {
+                    crate::split::drop_tab(id, point);
+                } else {
+                    // Its tab is not on the strip while away, so it moves only now.
+                    let under = with(|ui| match hit_at(ui, x, y) {
+                        Hit::Tab(index) => ui
+                            .tabs
+                            .get(index)
+                            .filter(|tab| !tab.grouped)
+                            .map(|tab| tab.id),
+                        _ => None,
+                    })
+                    .flatten();
+                    browser::run(Action::Pip(Some(id)));
+                    if let Some(under) = under.filter(|under| *under != id) {
+                        browser::move_tab(id, under);
+                    }
+                }
+            } else {
+                crate::split::show_preview(None);
+                crate::pip::follow_pointer(point, true);
             }
             return;
         }
         if let Some((id, _, true)) = drag {
-            // A split tab dropped on the strip outside its group leaves the split.
-            let leaves = with(|ui| {
+            // A split tab dropped on the strip outside its group leaves the split, and
+            // takes the place of the tab it was dropped on.
+            let (leaves, under) = with(|ui| {
                 let grouped = ui.tabs.iter().any(|tab| tab.id == id && tab.grouped);
                 let on_strip = y >= 0 && y < px(ui.dpi, HEIGHT);
                 let in_group = ui.group.is_some_and(|group| inside(&group, x, y));
-                grouped && on_strip && !in_group
+                let under = match hit_at(ui, x, y) {
+                    Hit::Tab(index) => ui
+                        .tabs
+                        .get(index)
+                        .filter(|tab| !tab.grouped)
+                        .map(|tab| tab.id),
+                    _ => None,
+                };
+                (grouped && on_strip && !in_group, under)
             })
-            .unwrap_or(false);
+            .unwrap_or((false, None));
             let mut point = POINT::default();
             let mut window = RECT::default();
             let _ = GetCursorPos(&mut point);
@@ -1787,6 +2048,9 @@ mod native {
             let outside = !inside(&window, point.x, point.y);
             if leaves {
                 browser::run(Action::LeaveSplit(Some(id)));
+                if let Some(under) = under {
+                    browser::move_tab(id, under);
+                }
             } else if outside {
                 // Dropped outside the window: the tab goes to picture-in-picture.
                 crate::split::show_preview(None);
@@ -1822,8 +2086,17 @@ mod native {
                 }
             }
             Hit::Tab(_) => {
-                if let Some(id) = tab {
-                    browser::run(Action::Activate(id));
+                let Some(id) = tab else {
+                    return;
+                };
+                let active = state::with(|browser| browser.active().map(|tab| tab.id)).flatten();
+                match active {
+                    Some(target) if GetKeyState(VK_MENU.0 as i32) < 0 && target != id => {
+                        // With Ctrl too, left of the active page.
+                        let before = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                        browser::split_beside(target, id, true, !before);
+                    }
+                    _ => browser::run(Action::Activate(id)),
                 }
             }
             Hit::Settings => show_settings_menu(hwnd),
@@ -1849,6 +2122,9 @@ mod native {
             if active_id != ui.active_id {
                 ui.reveal_active = true;
                 ui.active_id = active_id;
+                if let Some(id) = active_id {
+                    crate::uia::tab_selected(ui.hwnd, id);
+                }
             }
             // Typed text is kept until the active tab changes, since it belonged to that tab.
             let switched = active_id != ui.address_tab;
@@ -2009,6 +2285,7 @@ mod native {
             }
             WM_CHAR if wparam.0 >= 0x20 => warm_up(),
             WM_PASTE => warm_up(),
+            WM_GETOBJECT => crate::uia::name_address_box(hwnd),
             // Copies go through Fermata, so Windows keeps them out of clipboard history.
             WM_COPY | WM_CUT => {
                 copy_selection(hwnd, message == WM_CUT);
@@ -2154,7 +2431,7 @@ mod native {
     /// The settings menu's switches: id, label, and where each lives in the settings.
     /// Where a switch lives in the settings.
     pub(super) type Field = fn(&mut CustomizationConfig) -> &mut bool;
-    pub(super) const SWITCHES: [(usize, &str, Field); 12] = [
+    pub(super) const SWITCHES: [(usize, &str, Field); 13] = [
         (31, "Block ads, trackers && third-party cookies", |config| {
             &mut config.privacy.aggressive_ad_tracker_blocking
         }),
@@ -2176,8 +2453,8 @@ mod native {
         (40, "Right-click menu on pages", |config| {
             &mut config.webpage.context_menu
         }),
-        (44, "Answer age checks as an adult", |config| {
-            &mut config.privacy.answer_age_gates
+        (46, "Play DRM-protected media (Widevine)", |config| {
+            &mut config.webpage.drm
         }),
         (36, "Strict HTTPS (refuse sites without it)", |config| {
             &mut config.privacy.strict_https
@@ -2191,31 +2468,55 @@ mod native {
         (39, "Hide from screenshots and screen sharing", |config| {
             &mut config.privacy.hide_from_capture
         }),
+        (45, "Clear copies after 10 seconds", |config| {
+            &mut config.privacy.clear_copies
+        }),
     ];
     /// The group a switch is listed in: privacy (0), connection (1), pages (2) or
     /// performance (3).
     fn switch_group(id: usize) -> usize {
         match id {
             33 | 36 | 41 => 1,
-            35 | 40 | 44 => 2,
+            35 | 40 | 46 => 2,
             32 => 3,
             _ => 0,
         }
     }
 
     // Menu items that are not switches.
-    const BOOKMARK_PAGE: usize = 100;
-    const BOOKMARKS: usize = 101;
-    const HISTORY: usize = 102;
-    const DOWNLOADS: usize = 103;
+    /// The actions of the Shortcuts submenu (see `ACTIONS`), from this id on.
+    const ACTION_IDS: usize = 130;
+    /// Shortcut names (see `browser::shortcut`) and labels, with `None` between groups.
+    /// The first group of page actions needs a web page.
+    const ACTIONS: [Option<(&str, &str)>; 16] = [
+        Some(("newTab", "New tab")),
+        Some(("isolatedTab", "New isolated tab")),
+        Some(("reopenTab", "Reopen closed tab")),
+        None,
+        Some(("bookmark", "Bookmark this page")),
+        Some(("bookmarks", "Bookmarks")),
+        Some(("history", "History")),
+        Some(("downloads", "Downloads")),
+        None,
+        Some(("find", "Find in page")),
+        Some(("copyLink", "Copy page address")),
+        Some(("pictureInPicture", "Picture-in-picture")),
+        Some(("toggleMute", "Mute or unmute tab")),
+        Some(("notes", "Notes")),
+        Some(("fillLogin", "Fill login from KeePassXC")),
+        Some(("devTools", "Developer tools")),
+    ];
     const KEEP_SITE: usize = 104;
     const ENGINES: usize = 110;
     const ALLOW_PLAIN_HTTP: usize = 105;
     const SELF_HOSTED: usize = 106;
+    const REOPEN_LEFT: usize = 107;
+    const THEMES: usize = 120;
     const EXCEPTIONS: usize = 200;
     const EXCEPTIONS_MAX: usize = 500;
     const IMPORT_BOOKMARKS: usize = 900;
     const DEFAULT_BROWSER: usize = 901;
+    const CHECK_UPDATES: usize = 903;
     const UNREGISTER: usize = 902;
 
     /// A per-site choice, listed under "Site exceptions" to be undone.
@@ -2326,13 +2627,24 @@ mod native {
         else {
             return;
         };
-        let (Ok(menu), Ok(live_tabs), Ok(permissions), Ok(engines), Ok(exceptions_menu)) = (
+        let (
+            Ok(menu),
+            Ok(live_tabs),
+            Ok(permissions),
+            Ok(engines),
+            Ok(exceptions_menu),
+            Ok(themes),
+            Ok(actions),
+        ) = (
             CreatePopupMenu(),
             CreatePopupMenu(),
             CreatePopupMenu(),
             CreatePopupMenu(),
             CreatePopupMenu(),
-        ) else {
+            CreatePopupMenu(),
+            CreatePopupMenu(),
+        )
+        else {
             return;
         };
         // The settings, in groups, so the menu's first level stays short.
@@ -2393,35 +2705,49 @@ mod native {
             );
         }
 
-        // The page and the lists first, with their shortcuts.
-        let page = browser::active_page();
-        let shortcuts = &config.shortcuts;
-        let bookmarked = page
-            .as_ref()
-            .is_some_and(|(url, _, _)| crate::bookmarks::contains(url));
-        let page_flags = if page.is_some() {
-            MF_STRING
-        } else {
-            MF_STRING | MF_GRAYED
-        };
-        let _ = AppendMenuW(
-            menu,
-            page_flags | if bookmarked { MF_CHECKED } else { MF_STRING },
-            BOOKMARK_PAGE,
-            &HSTRING::from(format!("Bookmark this page\t{}", shortcuts.bookmark)),
-        );
-        for (id, label, combo) in [
-            (BOOKMARKS, "Bookmarks", &shortcuts.bookmarks),
-            (HISTORY, "History", &shortcuts.history),
-            (DOWNLOADS, "Downloads", &shortcuts.downloads),
-        ] {
+        // Tabs a crash left, while they wait (see `recovery`).
+        let left = crate::recovery::waiting();
+        if left > 0 {
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
-                id,
+                REOPEN_LEFT,
+                &HSTRING::from(format!(
+                    "Reopen {left} tab{} from last time",
+                    if left == 1 { "" } else { "s" }
+                )),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+        // Every action first, in one submenu, each with its key so the menu teaches them.
+        let page = browser::active_page();
+        let bookmarked = page
+            .as_ref()
+            .is_some_and(|(url, _, _)| crate::bookmarks::contains(url));
+        let combos = config.shortcuts.actions();
+        for (index, action) in ACTIONS.iter().enumerate() {
+            let Some((name, label)) = action else {
+                let _ = AppendMenuW(actions, MF_SEPARATOR, 0, PCWSTR::null());
+                continue;
+            };
+            let combo = combos
+                .iter()
+                .find_map(|(known, combo)| (known == name).then_some(*combo))
+                .unwrap_or_default();
+            let needs_page = matches!(*name, "bookmark" | "copyLink" | "fillLogin");
+            let mut flags = item(*name == "bookmark" && bookmarked);
+            if needs_page && page.is_none() {
+                flags |= MF_GRAYED;
+            }
+            let _ = AppendMenuW(
+                actions,
+                flags,
+                ACTION_IDS + index,
                 &HSTRING::from(format!("{label}\t{combo}")),
             );
         }
+        let _ = AppendMenuW(menu, MF_POPUP, actions.0 as usize, w!("Shortcuts"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let active_site = browser::active_site();
         if let Some(site) = &active_site {
             let kept = config.privacy.keep_signed_in.contains(site);
@@ -2532,6 +2858,28 @@ mod native {
             engines.0 as usize,
             &HSTRING::from(format!("Search engine{}", mark(search_changed))),
         );
+        use crate::customization::Theme;
+        for (index, (theme, label)) in [
+            (Theme::Windows, "Follow Windows (default)"),
+            (Theme::Light, "Light"),
+            (Theme::Dark, "Dark"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _ = AppendMenuW(
+                themes,
+                item(config.theme == theme),
+                THEMES + index,
+                &HSTRING::from(label),
+            );
+        }
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            themes.0 as usize,
+            &HSTRING::from(format!("Theme{}", mark(config.theme != defaults.theme))),
+        );
         let exceptions = site_exceptions(&config);
         for (index, exception) in exceptions.iter().enumerate().take(EXCEPTIONS_MAX) {
             let _ = AppendMenuW(
@@ -2585,6 +2933,16 @@ mod native {
                 w!("Remove Fermata from Windows' browsers"),
             );
         }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CHECK_UPDATES,
+            &HSTRING::from(format!(
+                "Fermata {} \u{2014} latest release\u{2026}",
+                env!("CARGO_PKG_VERSION")
+            )),
+        );
 
         let mut point = POINT {
             x: anchor.right,
@@ -2605,10 +2963,12 @@ mod native {
 
         // What opens or does something rather than change a setting.
         match command {
-            BOOKMARK_PAGE => return browser::toggle_bookmark(),
-            BOOKMARKS => return start_list(crate::lists::Kind::Bookmarks),
-            HISTORY => return start_list(crate::lists::Kind::History),
-            DOWNLOADS => return start_list(crate::lists::Kind::Downloads),
+            id if (ACTION_IDS..ACTION_IDS + ACTIONS.len()).contains(&id) => {
+                if let Some((name, _)) = ACTIONS[id - ACTION_IDS] {
+                    browser::shortcut(name, None);
+                }
+                return;
+            }
             KEEP_SITE => {
                 if let Some(site) = active_site {
                     browser::toggle_keep_signed_in(&site);
@@ -2622,6 +2982,13 @@ mod native {
                 return;
             }
             IMPORT_BOOKMARKS => return import_bookmarks(root),
+            REOPEN_LEFT => return browser::run(browser::Action::ReopenLeft),
+            // Only when asked: Fermata never checks for updates by itself.
+            CHECK_UPDATES => {
+                return browser::run(browser::Action::OpenLink(
+                    "https://github.com/nightmaredotdev/fermata-browser/releases/latest".into(),
+                ))
+            }
             DEFAULT_BROWSER => {
                 if let Err(error) = crate::default_browser::register() {
                     toast(&error);
@@ -2651,6 +3018,9 @@ mod native {
 
         match command {
             SELF_HOSTED => config.self_hosted_search = !config.self_hosted_search,
+            id if (THEMES..THEMES + 3).contains(&id) => {
+                config.theme = [Theme::Windows, Theme::Light, Theme::Dark][id - THEMES];
+            }
             11..=22 => config.performance.max_live_tabs = command - 10,
             id if (ENGINES..ENGINES + SEARCH_ENGINES.len()).contains(&id) => {
                 config.search_url = SEARCH_ENGINES[id - ENGINES].1.to_owned();
@@ -3052,7 +3422,7 @@ mod native {
 
     /// The settings icon: three vertical dots, on a plate while hovered.
     unsafe fn settings_icon(ui: &mut Ui, dc: HDC, rect: RECT, hovered: bool) {
-        let palette = DARK;
+        let palette = palette();
         let dpi = ui.dpi;
         let s = |value: f64| px(dpi, value);
         let ink = if hovered { palette.ink } else { palette.muted };
@@ -3069,7 +3439,7 @@ mod native {
     }
 
     unsafe fn draw(ui: &mut Ui, dc: HDC, width: i32, height: i32) {
-        let palette = DARK;
+        let palette = palette();
         let dpi = ui.dpi;
         let s = |value: f64| px(dpi, value);
         let layout = layout(width, dpi);
@@ -3119,7 +3489,11 @@ mod native {
 
         // Address pill, with a ring while the address box has focus.
         if ui.focused {
-            let ring_color = mix(palette.ink, palette.shell, 13);
+            let ring_color = if palette.contrast {
+                palette.ink
+            } else {
+                mix(palette.ink, palette.shell, 13)
+            };
             let border = mix(palette.ink, palette.stroke(), 65);
             ringed(
                 ui,
@@ -3138,7 +3512,7 @@ mod native {
                 layout.pill,
                 s(18.0),
                 palette.panel,
-                None,
+                palette.contrast.then_some((palette.ink, line)),
                 palette.shell,
             );
         }
@@ -3219,7 +3593,7 @@ mod native {
     }
 
     unsafe fn draw_tabs(ui: &mut Ui, dc: HDC, layout: &Layout) {
-        let palette = DARK;
+        let palette = palette();
         let dpi = ui.dpi;
         let s = |value: f64| px(dpi, value);
         SelectObject(dc, ui.tab_font.into());
@@ -3320,7 +3694,16 @@ mod native {
                 palette.shell
             };
             let background = if tab.active {
-                rounded(ui, dc, rect, s(9.0), palette.active_tab, None, group_color);
+                let outline = palette.contrast.then(|| (palette.ink, s(1.0).max(1)));
+                rounded(
+                    ui,
+                    dc,
+                    rect,
+                    s(9.0),
+                    palette.active_tab,
+                    outline,
+                    group_color,
+                );
                 palette.active_tab
             } else {
                 group_color
