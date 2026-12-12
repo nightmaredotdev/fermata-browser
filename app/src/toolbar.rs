@@ -2511,6 +2511,7 @@ mod native {
     const ALLOW_PLAIN_HTTP: usize = 105;
     const SELF_HOSTED: usize = 106;
     const REOPEN_LEFT: usize = 107;
+    const UNBLOCK_SITE: usize = 108;
     const THEMES: usize = 120;
     const EXCEPTIONS: usize = 200;
     const EXCEPTIONS_MAX: usize = 500;
@@ -2523,6 +2524,7 @@ mod native {
     enum Exception {
         KeptSignedIn(String),
         PlainHttp(String),
+        Unblocked(String),
         /// Site, permission name, allowed.
         Permission(String, String, bool),
     }
@@ -2532,6 +2534,7 @@ mod native {
             match self {
                 Exception::KeptSignedIn(site) => format!("{site}: kept signed in"),
                 Exception::PlainHttp(host) => format!("{host}: allowed without HTTPS"),
+                Exception::Unblocked(site) => format!("{site}: blocking off"),
                 Exception::Permission(site, name, allowed) => {
                     let label = crate::customization::PERMISSIONS
                         .iter()
@@ -2547,6 +2550,7 @@ mod native {
             match self {
                 Exception::KeptSignedIn(site)
                 | Exception::PlainHttp(site)
+                | Exception::Unblocked(site)
                 | Exception::Permission(site, _, _) => site,
             }
         }
@@ -2564,6 +2568,12 @@ mod native {
                     .plain_http_sites
                     .iter()
                     .map(|host| Exception::PlainHttp(host.clone())),
+            )
+            .chain(
+                privacy
+                    .unblocked_sites
+                    .iter()
+                    .map(|site| Exception::Unblocked(site.clone())),
             )
             .chain(privacy.site_permissions.iter().filter_map(|entry| {
                 let (site, name, allowed) = crate::customization::site_permission(entry)?;
@@ -2757,6 +2767,15 @@ mod native {
                 KEEP_SITE,
                 &HSTRING::from(format!("Keep {site} signed in")),
             );
+            // Only while uBlock Origin Lite runs (isolated tabs have none).
+            if crate::ublock::loaded() {
+                let _ = AppendMenuW(
+                    menu,
+                    item(config.privacy.unblocked_sites.contains(site)),
+                    UNBLOCK_SITE,
+                    &HSTRING::from(format!("Turn off blocking on {site}")),
+                );
+            }
         }
         // Offered once strict HTTPS has refused the active page's host.
         let plain_host = browser::active_host().filter(|host| {
@@ -2978,6 +2997,12 @@ mod native {
                 }
                 return;
             }
+            UNBLOCK_SITE => {
+                if let Some(site) = active_site {
+                    browser::toggle_blocking_on(&site);
+                }
+                return;
+            }
             ALLOW_PLAIN_HTTP => {
                 if let Some(host) = plain_host {
                     browser::toggle_plain_http(&host);
@@ -3012,6 +3037,7 @@ mod native {
             return match exception {
                 Exception::KeptSignedIn(site) => browser::toggle_keep_signed_in(site),
                 Exception::PlainHttp(host) => browser::toggle_plain_http(host),
+                Exception::Unblocked(site) => browser::toggle_blocking_on(site),
                 Exception::Permission(site, name, _) => {
                     browser::remember_permission(site, name, None);
                     toast(&format!("{site} will be asked again"));

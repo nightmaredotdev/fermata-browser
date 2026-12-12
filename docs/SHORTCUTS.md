@@ -251,15 +251,17 @@ reads the page's state once a second; it reads nothing otherwise.
   its key, for when the key is not known: new tab, new isolated tab, reopen closed
   tab; bookmark this page, the bookmarks, history and downloads lists; find in page,
   copy page address, picture-in-picture, mute, notes, fill a login from KeePassXC and
-  developer tools. Then **Keep this site signed in** and, after strict HTTPS refused
-  the page, **Allow this site without HTTPS** (see [PRIVACY.md](PRIVACY.md)).
+  developer tools. Then **Keep this site signed in**, **Turn off blocking on this
+  site** (while uBlock Origin Lite runs) and, after strict HTTPS refused the page,
+  **Allow this site without HTTPS** (see [PRIVACY.md](PRIVACY.md)).
   Then the settings, in groups: the **Search engine** (DuckDuckGo, Brave Search,
   Startpage, Mullvad Leta, Mojeek, and a self-hosted engine first); the **Theme**
   (following Windows, light or dark); **Privacy**
   (blocking with uBlock Origin Lite, resisting fingerprinting, forgetting sites that
   are not open in a tab, no referrer to other sites, hiding from screenshots and
   screen sharing, clearing copies after 10 seconds, permissions refused without asking, and the site exceptions: sites
-  kept signed in or allowed without HTTPS, and remembered permission answers;
+  kept signed in, allowed without HTTPS or with blocking off, and remembered
+  permission answers;
   choosing one undoes it); **Connection** (encrypted DNS, strict HTTPS, falling back
   when a service is down); **Pages** (JavaScript, the right-click menu on pages, playing
   DRM-protected media);

@@ -26,7 +26,7 @@ flipped when needed. Everything else is fixed.
 - One live-tab limit. Sleep timing, memory-pressure unloading, background pausing, and no page preloading are fixed.
 - One switch for blocking ads, trackers and third-party cookies (on by default). Ads
   are blocked by uBlock Origin Lite, downloaded once (see PRIVACY.md); about 30 MB
-  of memory once idle.
+  of memory once idle. A site it breaks can have blocking turned off from the menu.
 - Optional software rendering: pages are drawn by the CPU instead of the GPU, which
   uses less memory but more CPU while scrolling or playing video. Off by default.
 

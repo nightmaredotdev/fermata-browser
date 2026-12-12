@@ -126,6 +126,13 @@ abandoned profiles are removed before a later session starts.
   engine runs no extensions, so only tracking prevention and the cookie block work
   there. Until the first download finishes, pages load without ad blocking. Full
   uBlock Origin needs Manifest V2, which current Chromium no longer runs.
+  **Turn off blocking on this site** (in the menu, for the active page's site) is for
+  a site the blocking breaks: uBlock Origin Lite stops filtering it and the page
+  reloads; tracking prevention and the cookie block stay. The site is saved in
+  `unblockedSites` in preferences.json and handed to uBlock Origin Lite at every
+  start, as it keeps its own settings in the session profile, deleted on close. Lite
+  takes this only from its own pages, so a hidden view opens one of its files (its
+  licence, which runs nothing), sends the message Lite's popup would, and closes.
 - Third-party cookies are blocked by the engine (not stored, not sent, not readable
   in frames from other sites).
 - JavaScript can be switched off in the settings menu; pages then load without
@@ -203,8 +210,8 @@ abandoned profiles are removed before a later session starts.
   silently. For the others Fermata asks ("Allow meet.google.com to use your camera?",
   No by default) and remembers the answer for that site in `sitePermissions` in
   preferences.json; answers given in isolated tabs are not remembered. The menu's
-  **Site exceptions** lists every remembered answer, HTTPS exception and site kept
-  signed in; choosing one undoes it.
+  **Site exceptions** lists every remembered answer, HTTPS exception, site kept
+  signed in and site with blocking off; choosing one undoes it.
   By default location, notifications, reading the clipboard, installed fonts,
   screen layout (several screens) and motion sensors are refused (the last three
   are mostly used to fingerprint); camera, microphone, files and several downloads

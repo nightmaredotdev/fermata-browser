@@ -1379,7 +1379,7 @@ fn lift_lone_items(items: &ICoreWebView2ContextMenuItemCollection) -> windows::c
 }
 
 /// Calls an engine protocol method, then `then` with the reply (`None` on failure).
-fn devtools(
+pub fn devtools(
     core: &ICoreWebView2,
     method: &str,
     mut params: serde_json::Value,

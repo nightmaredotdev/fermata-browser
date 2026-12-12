@@ -416,6 +416,9 @@ pub struct PrivacyDeclaration {
     /// Hosts (such as `neverssl.com`) allowed over plain HTTP although strict HTTPS is
     /// on; HTTPS is still tried first.
     pub plain_http_sites: Vec<String>,
+    /// Sites (such as `example.com`) where uBlock Origin Lite does not filter, for one
+    /// it breaks; the engine's tracking prevention and cookie block still apply.
+    pub unblocked_sites: Vec<String>,
     /// Answers given to sites' permission requests, remembered per site, one per entry:
     /// "site permission allow" or "site permission refuse" (names as in `PERMISSIONS`).
     pub site_permissions: Vec<String>,
@@ -462,6 +465,7 @@ impl Default for PrivacyDeclaration {
             keep_signed_in: Vec::new(),
             ublock: IgnoredAny,
             plain_http_sites: Vec::new(),
+            unblocked_sites: Vec::new(),
             site_permissions: Vec::new(),
             resist_fingerprinting: false,
             hide_from_capture: false,
@@ -605,6 +609,7 @@ fn validate(config: &CustomizationConfig) -> Result<(), String> {
             privacy.keep_signed_in.iter().collect::<Vec<_>>(),
         ),
         ("plainHttpSites", privacy.plain_http_sites.iter().collect()),
+        ("unblockedSites", privacy.unblocked_sites.iter().collect()),
     ] {
         if sites.len() > 500 || !sites.iter().all(|site| is_site_name(site)) {
             return Err(format!("{name} must list sites such as \"github.com\"."));
@@ -789,6 +794,11 @@ mod tests {
             config.privacy.keep_signed_in = vec![bad.into()];
             assert!(validate(&config).is_err(), "{bad}");
         }
+        config.privacy.keep_signed_in = Vec::new();
+        config.privacy.unblocked_sites = vec!["example.com".into()];
+        assert!(validate(&config).is_ok());
+        config.privacy.unblocked_sites = vec!["Example.com".into()];
+        assert!(validate(&config).is_err());
     }
 
     #[test]
