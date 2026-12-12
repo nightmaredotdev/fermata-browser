@@ -165,6 +165,9 @@ since sleeping would empty the jar.
 
 One tab can sit in a small window that stays above other windows, Fermata's included,
 while the main window shows other tabs: a chat, music or a stream you keep in view.
+It goes back over a window that comes to the front, such as a full-screen game that
+puts itself on top. Only a game in exclusive full screen covers it, as it covers every
+window; its borderless or windowed full screen does not.
 
 - `Ctrl+Alt+P` moves the active tab there: it leaves the tab strip, and the main
   window shows the tab beside it. Pressed inside the picture-in-picture page, it brings the page back. Moving
