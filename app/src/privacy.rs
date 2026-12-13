@@ -540,21 +540,14 @@ fn clear_unopened_storage(core: &ICoreWebView2) {
         let (method, params) = match storage {
             Stored::Origin(origin) => (
                 "Storage.clearDataForOrigin",
-                serde_json::json!({ "origin": origin.ascii_serialization(), "storageTypes": "all" }),
+                crate::json::json!({ "origin": origin.ascii_serialization(), "storageTypes": "all" }),
             ),
             Stored::Partition(key) => (
                 "Storage.clearDataForStorageKey",
-                serde_json::json!({ "storageKey": key, "storageTypes": "all" }),
+                crate::json::json!({ "storageKey": key, "storageTypes": "all" }),
             ),
         };
-        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
-        unsafe {
-            let _ = core.CallDevToolsProtocolMethod(
-                &HSTRING::from(method),
-                &HSTRING::from(params.to_string()),
-                &done,
-            );
-        }
+        devtools(core, method, params, |_, _| {});
     }
 }
 
@@ -568,10 +561,10 @@ fn on_media(
     core: &ICoreWebView2,
     tab: u64,
     function: &'static str,
-    extra: serde_json::Value,
+    extra: crate::json::Value,
     group: &'static str,
-    found: fn(&serde_json::Value) -> bool,
-    then: impl FnOnce(Option<serde_json::Value>) + 'static,
+    found: fn(&crate::json::Value) -> bool,
+    then: impl FnOnce(Option<crate::json::Value>) + 'static,
 ) {
     on_media_boxed(core, tab, function, extra, group, found, Box::new(then));
 }
@@ -580,10 +573,10 @@ fn on_media_boxed(
     core: &ICoreWebView2,
     tab: u64,
     function: &'static str,
-    extra: serde_json::Value,
+    extra: crate::json::Value,
     group: &'static str,
-    found: fn(&serde_json::Value) -> bool,
-    then: Box<dyn FnOnce(Option<serde_json::Value>)>,
+    found: fn(&crate::json::Value) -> bool,
+    then: Box<dyn FnOnce(Option<crate::json::Value>)>,
 ) {
     let known = MEDIA_LISTS.with(|lists| {
         lists
@@ -592,13 +585,13 @@ fn on_media_boxed(
             .find(|(id, _)| *id == tab)
             .map(|(_, list)| list.clone())
     });
-    let reached = move |reply: &Option<serde_json::Value>| {
+    let reached = move |reply: &Option<crate::json::Value>| {
         reply.as_ref().is_some_and(|reply| {
             reply.get("exceptionDetails").is_none() && reply.get("result").is_some() && found(reply)
         })
     };
     let again = extra.clone();
-    let fallback = move |core: &ICoreWebView2, reply: Option<serde_json::Value>| {
+    let fallback = move |core: &ICoreWebView2, reply: Option<crate::json::Value>| {
         if reached(&reply) {
             then(reply);
         } else {
@@ -625,7 +618,7 @@ fn on_media_boxed(
                         .join(",")
                 })
                 .unwrap_or_default();
-            let mut call = serde_json::json!({
+            let mut call = crate::json::json!({
                 "expression": format!("({function}).apply([...document.querySelectorAll('audio,video')],[{args}])"),
                 "objectGroup": group,
             });
@@ -642,9 +635,9 @@ fn call_found_media(
     core: &ICoreWebView2,
     tab: u64,
     function: &'static str,
-    extra: serde_json::Value,
+    extra: crate::json::Value,
     group: &'static str,
-    then: impl FnOnce(Option<serde_json::Value>) + 'static,
+    then: impl FnOnce(Option<crate::json::Value>) + 'static,
 ) {
     call_found_media_boxed(core, tab, function, extra, group, Box::new(then));
 }
@@ -653,9 +646,9 @@ fn call_found_media_boxed(
     core: &ICoreWebView2,
     tab: u64,
     function: &'static str,
-    extra: serde_json::Value,
+    extra: crate::json::Value,
     group: &'static str,
-    then: Box<dyn FnOnce(Option<serde_json::Value>)>,
+    then: Box<dyn FnOnce(Option<crate::json::Value>)>,
 ) {
     find_media(core, tab, move |core, list| {
         let Some(list) = list else {
@@ -671,10 +664,10 @@ fn call_found_media_boxed(
 fn media_call(
     list: &str,
     function: &str,
-    extra: &serde_json::Value,
+    extra: &crate::json::Value,
     group: &str,
-) -> serde_json::Value {
-    let mut call = serde_json::json!({
+) -> crate::json::Value {
+    let mut call = crate::json::json!({
         "objectId": list,
         "functionDeclaration": function,
         "objectGroup": group,
@@ -698,7 +691,7 @@ fn find_media(
 type FoundMedia = Box<dyn FnOnce(&ICoreWebView2, Option<String>)>;
 
 fn find_media_boxed(core: &ICoreWebView2, tab: u64, then: FoundMedia) {
-    let prototype = serde_json::json!({
+    let prototype = crate::json::json!({
         "expression": "HTMLMediaElement.prototype",
         "objectGroup": "fermata-query",
     });
@@ -709,9 +702,9 @@ fn find_media_boxed(core: &ICoreWebView2, tab: u64, then: FoundMedia) {
         else {
             return then(core, None);
         };
-        let release = serde_json::json!({ "objectGroup": "fermata-media" });
+        let release = crate::json::json!({ "objectGroup": "fermata-media" });
         devtools(core, "Runtime.releaseObjectGroup", release, |_, _| {});
-        let query = serde_json::json!({
+        let query = crate::json::json!({
             "prototypeObjectId": prototype,
             "objectGroup": "fermata-media",
         });
@@ -727,7 +720,7 @@ fn find_media_boxed(core: &ICoreWebView2, tab: u64, then: FoundMedia) {
                     lists.push((tab, list.clone()));
                 }
             });
-            let release = serde_json::json!({ "objectGroup": "fermata-query" });
+            let release = crate::json::json!({ "objectGroup": "fermata-query" });
             devtools(core, "Runtime.releaseObjectGroup", release, |_, _| {});
             then(core, list);
         });
@@ -739,7 +732,7 @@ fn find_media_boxed(core: &ICoreWebView2, tab: u64, then: FoundMedia) {
 /// (players there are reached directly); the walk through memory is skipped otherwise,
 /// as on a heavy page it costs seconds of work.
 pub fn prime_media(core: &ICoreWebView2, tab: u64) {
-    let check = serde_json::json!({
+    let check = crate::json::json!({
         "expression": "[...document.querySelectorAll('audio,video')].some((media)=>!media.paused)",
         "returnByValue": true,
     });
@@ -764,8 +757,8 @@ pub fn forget_media(tab: u64) {
 pub fn pause_media(core: &ICoreWebView2, tab: u64) {
     const PAUSE: &str = "function(){const paused=[];for(const media of this){try{if(!media.paused){media.pause();paused.push(media)}}catch(e){}}return paused}";
     let paused_some =
-        |reply: &serde_json::Value| reply["result"]["description"].as_str() != Some("Array(0)");
-    let extra = serde_json::json!({});
+        |reply: &crate::json::Value| reply["result"]["description"].as_str() != Some("Array(0)");
+    let extra = crate::json::json!({});
     on_media(
         core,
         tab,
@@ -813,11 +806,11 @@ fn change_volume_boxed(
     done: Box<dyn FnOnce(u32)>,
 ) {
     const VOLUME: &str = "function(step,to,audible){const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const playing=all.filter((media)=>!media.paused);if(!all.length||(audible&&!playing.length))return null;let volume=null;for(const media of playing.length?playing:all){const next=to===null?Math.max(Math.min(media.volume,0.1),media.volume+step):Math.max(0.1,to);if(next!==media.volume)media.volume=Math.round(Math.min(1,next)*100)/100;if(volume===null)volume=media.volume}return volume}";
-    let extra = serde_json::json!({
+    let extra = crate::json::json!({
         "arguments": [{ "value": step }, { "value": to }, { "value": audible }],
         "returnByValue": true,
     });
-    let reached = |reply: &serde_json::Value| !reply["result"]["value"].is_null();
+    let reached = |reply: &crate::json::Value| !reply["result"]["value"].is_null();
     on_media(
         core,
         tab,
@@ -848,9 +841,9 @@ pub fn resume_media(core: &ICoreWebView2, tab: u64) {
     let Some(paused) = paused else {
         return;
     };
-    let call = serde_json::json!({ "objectId": paused, "functionDeclaration": PLAY });
+    let call = crate::json::json!({ "objectId": paused, "functionDeclaration": PLAY });
     devtools(core, "Runtime.callFunctionOn", call, |core, _| {
-        let release = serde_json::json!({ "objectGroup": "fermata-paused" });
+        let release = crate::json::json!({ "objectGroup": "fermata-paused" });
         devtools(core, "Runtime.releaseObjectGroup", release, |_, _| {});
     });
 }
@@ -909,14 +902,14 @@ fn now_playing_boxed(
     then: Box<dyn FnOnce(Option<NowPlaying>)>,
 ) {
     const READ: &str = "function(event){const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const main=all.find((media)=>!media.paused)||all.filter((media)=>media.currentTime>0).sort((a,b)=>b.currentTime-a.currentTime)[0]||all[0];const ask={};dispatchEvent(new CustomEvent(event,{detail:ask}));const data=navigator.mediaSession&&navigator.mediaSession.metadata;return{title:data?data.title:'',artist:data?data.artist:'',actions:ask.actions||[],playing:!!main&&!main.paused,position:main?main.currentTime:null,duration:main&&isFinite(main.duration)?main.duration:null}}";
-    let extra = serde_json::json!({
+    let extra = crate::json::json!({
         "arguments": [{ "value": media_event() }],
         "returnByValue": true,
     });
     let found = if look_again {
-        |reply: &serde_json::Value| reply["result"]["value"]["position"].is_number()
+        |reply: &crate::json::Value| reply["result"]["value"]["position"].is_number()
     } else {
-        |_: &serde_json::Value| true
+        |_: &crate::json::Value| true
     };
     on_media(
         core,
@@ -952,11 +945,11 @@ fn now_playing_boxed(
 /// Runs one of the page's media actions ("previoustrack", "nexttrack"), as the
 /// system's media keys would.
 pub fn media_action(core: &ICoreWebView2, action: &str) {
-    let call = serde_json::json!({
+    let call = crate::json::json!({
         "expression": format!(
             "dispatchEvent(new CustomEvent({},{{detail:{{run:{}}}}}))",
-            serde_json::Value::from(media_event()),
-            serde_json::Value::from(action)
+            crate::json::Value::from(media_event()).to_string(),
+            crate::json::Value::from(action).to_string()
         ),
     });
     devtools(core, "Runtime.evaluate", call, |_, _| {});
@@ -966,7 +959,7 @@ pub fn media_action(core: &ICoreWebView2, action: &str) {
 /// one (music sites keep their state in step that way), else on the player itself.
 pub fn seek_media(core: &ICoreWebView2, tab: u64, seconds: f64) {
     const SEEK: &str = "function(event,time){const ask={run:'seekto',seekTime:time};dispatchEvent(new CustomEvent(event,{detail:ask}));if(ask.done)return true;const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const main=all.find((media)=>!media.paused)||all.filter((media)=>media.currentTime>0).sort((a,b)=>b.currentTime-a.currentTime)[0]||all[0];if(main)main.currentTime=time;return !!main}";
-    let extra = serde_json::json!({
+    let extra = crate::json::json!({
         "arguments": [{ "value": media_event() }, { "value": seconds }],
         "returnByValue": true,
     });
@@ -977,8 +970,8 @@ pub fn seek_media(core: &ICoreWebView2, tab: u64, seconds: f64) {
 /// paused it.
 pub fn play_media(core: &ICoreWebView2, tab: u64) {
     const PLAY: &str = "function(){const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const main=all.filter((media)=>media.currentTime>0).sort((a,b)=>b.currentTime-a.currentTime)[0]||all[0];if(main)main.play().catch(()=>{});return !!main}";
-    let extra = serde_json::json!({ "returnByValue": true });
-    let found = |reply: &serde_json::Value| reply["result"]["value"] == true;
+    let extra = crate::json::json!({ "returnByValue": true });
+    let found = |reply: &crate::json::Value| reply["result"]["value"] == true;
     on_media(core, tab, PLAY, extra, "fermata-query", found, |_| {});
 }
 
@@ -1014,36 +1007,20 @@ fn listen_for_back_button(core: &ICoreWebView2, tab: u64) {
         "addEventListener('mouseup',(e)=>{{\
          if(e.button===3&&!navigation.canGoBack&&{b})location.href={b};\
          if(e.button===4&&!navigation.canGoForward&&{f})location.href={f}}},true)",
-        b = serde_json::Value::from(before),
-        f = serde_json::Value::from(next),
+        b = crate::json::json!(before).to_string(),
+        f = crate::json::json!(next).to_string(),
     );
-    devtools(
+    in_worlds(
         core,
-        "Page.getFrameTree",
-        serde_json::json!({}),
-        move |core, reply| {
-            let Some(frame) = reply
-                .as_ref()
-                .and_then(|reply| reply["frameTree"]["frame"]["id"].as_str())
-            else {
-                return;
-            };
-            let world = serde_json::json!({ "frameId": frame, "worldName": "fermata-history" });
-            devtools(
-                core,
-                "Page.createIsolatedWorld",
-                world,
-                move |core, reply| {
-                    let Some(context) = reply
-                        .as_ref()
-                        .and_then(|reply| reply["executionContextId"].as_i64())
-                    else {
-                        return;
-                    };
-                    let listen = serde_json::json!({ "contextId": context, "expression": script });
-                    devtools(core, "Runtime.evaluate", listen, |_, _| {});
-                },
-            );
+        "fermata-history",
+        true,
+        None,
+        move |core, _, _, context| {
+            if let Some(context) = context {
+                let listen =
+                    crate::json::json!({ "contextId": context, "expression": script.as_str() });
+                devtools(core, "Runtime.evaluate", listen, |_, _| {});
+            }
         },
     );
 }
@@ -1051,9 +1028,9 @@ fn listen_for_back_button(core: &ICoreWebView2, tab: u64) {
 /// Puts `copy.js` in every page's isolated world (see there). The page domain is on
 /// for it, which pages cannot notice; the runtime domain, which they can, stays off.
 fn catch_copies(core: &ICoreWebView2) {
-    devtools(core, "Page.enable", serde_json::json!({}), |_, _| {});
+    devtools(core, "Page.enable", crate::json::json!({}), |_, _| {});
     for source in [COPY_SCRIPT, TYPED_SCRIPT] {
-        let script = serde_json::json!({ "source": source, "worldName": COPY_WORLD });
+        let script = crate::json::json!({ "source": source, "worldName": COPY_WORLD });
         devtools(
             core,
             "Page.addScriptToEvaluateOnNewDocument",
@@ -1064,9 +1041,9 @@ fn catch_copies(core: &ICoreWebView2) {
 }
 
 /// The frames in a `Page.getFrameTree` reply (those at `frame`'s address, if given).
-fn frames_of(reply: Option<&serde_json::Value>, frame: Option<&str>) -> Vec<String> {
+fn frames_of(reply: Option<&crate::json::Value>, frame: Option<&str>) -> Vec<String> {
     let mut frames = Vec::new();
-    let mut trees: Vec<&serde_json::Value> =
+    let mut trees: Vec<&crate::json::Value> =
         reply.iter().map(|reply| &reply["frameTree"]).collect();
     while let Some(tree) = trees.pop() {
         let at = tree["frame"]["url"].as_str();
@@ -1078,79 +1055,55 @@ fn frames_of(reply: Option<&serde_json::Value>, frame: Option<&str>) -> Vec<Stri
     frames
 }
 
-/// What the frames of a page being hidden answered so far: how many are still to
-/// answer, whether any holds typed text, and the main frame's scroll position.
+/// What the frames of a page being hidden answered so far: how many have answered, whether any holds typed text, and the main frame's scroll position.
 type Answers = (usize, bool, Option<(f64, f64)>);
 
 /// Asks a page being hidden, in Fermata's isolated world of every frame, whether a field
 /// the user typed into still holds text (`typed.js`), and where the page is scrolled,
 /// and tells the tab. A frame that cannot answer counts as no typed text.
 pub fn check_hidden(core: &ICoreWebView2, tab: u64) {
-    use std::rc::Rc;
     let address = source(core).map(|url| url.to_string());
-    devtools(
+    let answers = std::rc::Rc::new(RefCell::new((0, false, None)));
+    in_worlds(
         core,
-        "Page.getFrameTree",
-        serde_json::json!({}),
-        move |core, reply| {
-            // The main frame comes first.
-            let frames = frames_of(reply.as_ref(), None);
-            if frames.is_empty() {
-                browser::hidden(tab, false, None);
-                return;
-            }
-            // Frames still to answer, whether any has typed text, and the main frame's
-            // scroll position.
-            let answers = Rc::new(RefCell::new((frames.len(), false, None)));
-            let answer =
-                move |answers: &Rc<RefCell<Answers>>, typed: bool, scroll: Option<(f64, f64)>| {
-                    let mut answers = answers.borrow_mut();
-                    answers.0 -= 1;
-                    answers.1 |= typed;
-                    answers.2 = answers.2.or(scroll);
-                    if answers.0 == 0 {
-                        let scroll = answers
-                            .2
-                            .filter(|(x, y)| *x > 0.0 || *y > 0.0)
-                            .zip(address.clone())
-                            .map(|((x, y), address)| (address, x, y));
-                        browser::hidden(tab, answers.1, scroll);
-                    }
-                };
-            let answer = Rc::new(answer);
-            for (index, frame) in frames.into_iter().enumerate() {
-                let (answers, answer) = (answers.clone(), answer.clone());
-                let world = serde_json::json!({ "frameId": frame, "worldName": COPY_WORLD });
-                devtools(
-                    core,
-                    "Page.createIsolatedWorld",
-                    world,
-                    move |core, reply| {
-                        let Some(context) = reply
-                            .as_ref()
-                            .and_then(|reply| reply["executionContextId"].as_i64())
-                        else {
-                            return answer(&answers, false, None);
-                        };
-                        let ask = serde_json::json!({
-                            "contextId": context,
-                            "expression":
-                                "[typeof fermataHasTyped=='function'&&fermataHasTyped(),scrollX,scrollY]",
-                            "returnByValue": true,
-                            // Asking is not the user acting on the page.
-                            "userGesture": false,
-                        });
-                        devtools(core, "Runtime.evaluate", ask, move |_, reply| {
-                            let value = reply.as_ref().map(|reply| &reply["result"]["value"]);
-                            let typed = value.and_then(|value| value[0].as_bool()).unwrap_or(false);
-                            let scroll = value
-                                .filter(|_| index == 0)
-                                .and_then(|value| Some((value[1].as_f64()?, value[2].as_f64()?)));
-                            answer(&answers, typed, scroll);
-                        });
-                    },
-                );
-            }
+        COPY_WORLD,
+        false,
+        None,
+        move |core, index, count, context| {
+            let (answers, address) = (answers.clone(), address.clone());
+            let answer = move |typed: bool, scroll: Option<(f64, f64)>| {
+                let mut answers: std::cell::RefMut<Answers> = answers.borrow_mut();
+                answers.0 += 1;
+                answers.1 |= typed;
+                answers.2 = answers.2.or(scroll);
+                // With no frame, the one call there is (`count` 0) ends it.
+                if answers.0 >= count {
+                    let scroll = answers
+                        .2
+                        .filter(|(x, y)| *x > 0.0 || *y > 0.0)
+                        .zip(address)
+                        .map(|((x, y), address)| (address, x, y));
+                    browser::hidden(tab, answers.1, scroll);
+                }
+            };
+            let Some(context) = context else {
+                return answer(false, None);
+            };
+            let ask = crate::json::json!({
+                "contextId": context,
+                "expression": "[typeof fermataHasTyped=='function'&&fermataHasTyped(),scrollX,scrollY]",
+                "returnByValue": true,
+                // Asking is not the user acting on the page.
+                "userGesture": false,
+            });
+            devtools(core, "Runtime.evaluate", ask, move |_, reply| {
+                let value = reply.as_ref().map(|reply| &reply["result"]["value"]);
+                let typed = value.and_then(|value| value[0].as_bool()).unwrap_or(false);
+                let scroll = value
+                    .filter(|_| index == 0)
+                    .and_then(|value| Some((value[1].as_f64()?, value[2].as_f64()?)));
+                answer(typed, scroll);
+            });
         },
     );
 }
@@ -1194,36 +1147,16 @@ pub fn return_media_to(core: &ICoreWebView2, at: f64, paused: bool) {
 /// Runs `expression` in the page's main frame, in a world of Fermata's own (the page
 /// does not see it).
 fn run_unmarked(core: &ICoreWebView2, expression: String) {
-    devtools(
-        core,
-        "Page.getFrameTree",
-        serde_json::json!({}),
-        move |core, reply| {
-            let Some(frame) = frames_of(reply.as_ref(), None).into_iter().next() else {
-                return;
-            };
-            let world = serde_json::json!({ "frameId": frame, "worldName": COPY_WORLD });
-            devtools(
-                core,
-                "Page.createIsolatedWorld",
-                world,
-                move |core, reply| {
-                    let Some(context) = reply
-                        .as_ref()
-                        .and_then(|reply| reply["executionContextId"].as_i64())
-                    else {
-                        return;
-                    };
-                    let run = serde_json::json!({
-                        "contextId": context,
-                        "expression": expression,
-                        "userGesture": false,
-                    });
-                    devtools(core, "Runtime.evaluate", run, |_, _| {});
-                },
-            );
-        },
-    );
+    in_worlds(core, COPY_WORLD, true, None, move |core, _, _, context| {
+        if let Some(context) = context {
+            let run = crate::json::json!({
+                "contextId": context,
+                "expression": expression.as_str(),
+                "userGesture": false,
+            });
+            devtools(core, "Runtime.evaluate", run, |_, _| {});
+        }
+    });
 }
 
 /// Takes the copy `copy.js` kept, and the world's clearing of it.
@@ -1262,46 +1195,87 @@ pub fn collect_copy() {
 /// Runs `expression` in the `copy.js` world of the page's frames (those at `frame`'s
 /// address, if given), and writes the copy it returns to the clipboard.
 fn take_copy(core: &ICoreWebView2, frame: Option<String>, expression: &'static str) {
+    in_worlds(
+        core,
+        COPY_WORLD,
+        false,
+        frame,
+        move |core, _, _, context| {
+            let Some(context) = context else {
+                return;
+            };
+            let take = crate::json::json!({
+                "contextId": context,
+                "expression": expression,
+                "returnByValue": true,
+            });
+            devtools(core, "Runtime.evaluate", take, |_, reply| {
+                let copied = reply
+                    .as_ref()
+                    .and_then(|reply| reply["result"]["value"].as_str())
+                    .and_then(crate::json::parse);
+                if let Some(copied) = copied {
+                    COLLECTING.set(None);
+                    window::kill_timer(window::COPY_TIMER);
+                    crate::clipboard::write_copy(
+                        copied["text"].as_str().unwrap_or_default(),
+                        copied["html"].as_str().unwrap_or_default(),
+                    );
+                }
+            });
+        },
+    );
+}
+
+/// Runs `then` in the script world `world` (one of Fermata's own, out of the page's
+/// sight) of the page's main frame (with `main_only`), or of each of its frames at the
+/// address `at` (all of them if `None`; the main frame first). `then` gets the frame's
+/// place among those, how many there are, and the world's context (`None`: the frame
+/// gave none). With no frame, it is called once, with a count of 0.
+fn in_worlds(
+    core: &ICoreWebView2,
+    world: &'static str,
+    main_only: bool,
+    at: Option<String>,
+    then: impl Fn(&ICoreWebView2, usize, usize, Option<i64>) + 'static,
+) {
+    in_worlds_boxed(core, world, main_only, at, std::rc::Rc::new(then));
+}
+
+type InWorld = std::rc::Rc<dyn Fn(&ICoreWebView2, usize, usize, Option<i64>)>;
+
+fn in_worlds_boxed(
+    core: &ICoreWebView2,
+    world: &'static str,
+    main_only: bool,
+    at: Option<String>,
+    then: InWorld,
+) {
     devtools(
         core,
         "Page.getFrameTree",
-        serde_json::json!({}),
+        crate::json::json!({}),
         move |core, reply| {
-            let frames = frames_of(reply.as_ref(), frame.as_deref());
-            for frame in frames {
-                let world = serde_json::json!({ "frameId": frame, "worldName": COPY_WORLD });
+            let mut frames = frames_of(reply.as_ref(), at.as_deref());
+            if main_only {
+                frames.truncate(1);
+            }
+            if frames.is_empty() {
+                return then(core, 0, 0, None);
+            }
+            let count = frames.len();
+            for (index, frame) in frames.into_iter().enumerate() {
+                let then = then.clone();
+                let params = crate::json::json!({ "frameId": frame, "worldName": world });
                 devtools(
                     core,
                     "Page.createIsolatedWorld",
-                    world,
+                    params,
                     move |core, reply| {
-                        let Some(context) = reply
+                        let context = reply
                             .as_ref()
-                            .and_then(|reply| reply["executionContextId"].as_i64())
-                        else {
-                            return;
-                        };
-                        let take = serde_json::json!({
-                            "contextId": context,
-                            "expression": expression,
-                            "returnByValue": true,
-                        });
-                        devtools(core, "Runtime.evaluate", take, |_, reply| {
-                            let copied = reply
-                                .as_ref()
-                                .and_then(|reply| reply["result"]["value"].as_str())
-                                .and_then(|value| {
-                                    serde_json::from_str::<serde_json::Value>(value).ok()
-                                });
-                            if let Some(copied) = copied {
-                                COLLECTING.set(None);
-                                window::kill_timer(window::COPY_TIMER);
-                                crate::clipboard::write_copy(
-                                    copied["text"].as_str().unwrap_or_default(),
-                                    copied["html"].as_str().unwrap_or_default(),
-                                );
-                            }
-                        });
+                            .and_then(|reply| reply["executionContextId"].as_i64());
+                        then(core, index, count, context);
                     },
                 );
             }
@@ -1372,9 +1346,9 @@ fn own_copy_items(core: &ICoreWebView2, args: &ICoreWebView2ContextMenuRequested
     devtools(
         core,
         "Page.getFrameTree",
-        serde_json::json!({}),
+        crate::json::json!({}),
         move |core, reply| {
-            let mut trees: Vec<&serde_json::Value> =
+            let mut trees: Vec<&crate::json::Value> =
                 reply.iter().map(|reply| &reply["frameTree"]).collect();
             let main = trees.first().and_then(|tree| tree["frame"]["id"].as_str());
             let mut found = main.map(str::to_owned);
@@ -1389,7 +1363,7 @@ fn own_copy_items(core: &ICoreWebView2, args: &ICoreWebView2ContextMenuRequested
                 let _ = unsafe { deferral.Complete() };
                 return;
             };
-            let read = serde_json::json!({ "frameId": frame, "url": source });
+            let read = crate::json::json!({ "frameId": frame, "url": source });
             devtools(core, "Page.getResourceContent", read, move |_, reply| {
                 let image = reply.and_then(|reply| {
                     let content = reply["content"].as_str()?;
@@ -1484,33 +1458,31 @@ fn lift_lone_items(items: &ICoreWebView2ContextMenuItemCollection) -> windows::c
 pub fn devtools(
     core: &ICoreWebView2,
     method: &str,
-    params: serde_json::Value,
-    then: impl FnOnce(&ICoreWebView2, Option<serde_json::Value>) + 'static,
+    params: crate::json::Value,
+    then: impl FnOnce(&ICoreWebView2, Option<crate::json::Value>) + 'static,
 ) {
     // One copy of the call below serves every caller (it would be compiled again for
     // each one's `then`).
     call_devtools(core, method, params, Box::new(then));
 }
 
-type DevtoolsReply = Box<dyn FnOnce(&ICoreWebView2, Option<serde_json::Value>)>;
+type DevtoolsReply = Box<dyn FnOnce(&ICoreWebView2, Option<crate::json::Value>)>;
 
 fn call_devtools(
     core: &ICoreWebView2,
     method: &str,
-    mut params: serde_json::Value,
+    mut params: crate::json::Value,
     then: DevtoolsReply,
 ) {
     // Fermata's own media controls act for the user: pages may only start sound after a
     // user action, and a click on the tab's dot is one (`run_script` says otherwise).
-    if method.starts_with("Runtime.") {
-        if let Some(params) = params.as_object_mut() {
-            params.entry("userGesture").or_insert(true.into());
-        }
+    if method.starts_with("Runtime.") && params.is_object() && params.get("userGesture").is_none() {
+        params["userGesture"] = true.into();
     }
     let next = core.clone();
     let mut then = Some(then);
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
-        let reply = result.ok().and_then(|()| serde_json::from_str(&json).ok());
+        let reply = result.ok().and_then(|()| crate::json::parse(&json));
         if let Some(then) = then.take() {
             then(&next, reply);
         }
@@ -1614,9 +1586,9 @@ const BRANDS_PROBE: &str = r#"{"expression":"navigator.userAgentData.getHighEntr
 
 /// The override that repeats the browser's real client hints minus WebView2's brand.
 fn edge_override(probe: &str) -> Option<String> {
-    let outer: serde_json::Value = serde_json::from_str(probe).ok()?;
-    let real: serde_json::Value = serde_json::from_str(outer["result"]["value"].as_str()?).ok()?;
-    let edge = |list: &serde_json::Value| -> Option<Vec<serde_json::Value>> {
+    let outer: crate::json::Value = crate::json::parse(probe)?;
+    let real: crate::json::Value = crate::json::parse(outer["result"]["value"].as_str()?)?;
+    let edge = |list: &crate::json::Value| -> Option<Vec<crate::json::Value>> {
         Some(
             list.as_array()?
                 .iter()
@@ -1625,7 +1597,7 @@ fn edge_override(probe: &str) -> Option<String> {
                 .collect(),
         )
     };
-    let metadata = serde_json::json!({
+    let metadata = crate::json::json!({
         "brands": edge(&real["brands"])?,
         "fullVersionList": edge(&real["fullVersionList"])?,
         "platform": real["platform"].as_str()?,
@@ -1637,7 +1609,7 @@ fn edge_override(probe: &str) -> Option<String> {
         "wow64": real["wow64"].as_bool()?,
     });
     let user_agent = real["userAgent"].as_str()?;
-    Some(serde_json::json!({ "userAgent": user_agent, "userAgentMetadata": metadata }).to_string())
+    Some(crate::json::json!({ "userAgent": user_agent, "userAgentMetadata": metadata }).to_string())
 }
 
 fn webview2_version(core: &ICoreWebView2) -> Option<String> {
@@ -1648,11 +1620,10 @@ fn webview2_version(core: &ICoreWebView2) -> Option<String> {
 /// The saved override, if it was read with this WebView2 version.
 fn saved_brands(core: &ICoreWebView2) -> Option<Rc<str>> {
     let path = state::with(|browser| browser.config_dir.join(BRANDS_FILE))?;
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let saved: crate::json::Value = crate::json::parse(fs::read(path).ok()?)?;
     let params = saved["override"].as_str()?;
-    (saved["version"].as_str()? == webview2_version(core)?
-        && serde_json::from_str::<serde_json::Value>(params).is_ok())
-    .then(|| params.into())
+    (saved["version"].as_str()? == webview2_version(core)? && crate::json::parse(params).is_some())
+        .then(|| params.into())
 }
 
 /// Tells sites a view is plain Edge, once the brand list is known (see `Brands`).
@@ -1692,7 +1663,7 @@ fn fingerprint(core: &ICoreWebView2) {
         devtools(
             core,
             method,
-            serde_json::from_str(params).unwrap_or_default(),
+            crate::json::parse(params).unwrap_or_default(),
             |_, _| {},
         );
     }
@@ -1709,7 +1680,7 @@ fn fingerprint(core: &ICoreWebView2) {
             return Ok(());
         };
         let json = read_text(|raw| unsafe { args.ParameterObjectAsJson(raw) }).unwrap_or_default();
-        let event: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        let event: crate::json::Value = crate::json::parse(&json).unwrap_or_default();
         let session = event["sessionId"].as_str().unwrap_or_default();
         if session.is_empty() {
             return Ok(());
@@ -1744,7 +1715,7 @@ fn fingerprint(core: &ICoreWebView2) {
     devtools(
         core,
         "Target.setAutoAttach",
-        serde_json::from_str(AUTO_ATTACH).unwrap_or_default(),
+        crate::json::parse(AUTO_ATTACH).unwrap_or_default(),
         |_, _| {},
     );
 }
@@ -1776,7 +1747,7 @@ fn detect_searxng(core: &ICoreWebView2) {
     }
     let page = url.to_string();
     // Through the DevTools protocol, like `run_script`: not as a user action.
-    let check = serde_json::json!({
+    let check = crate::json::json!({
         "expression": "document.querySelector('meta[name=generator]')?.content",
         "returnByValue": true,
         "userGesture": false,
@@ -1818,7 +1789,7 @@ fn read_brands(core: &ICoreWebView2) {
             if let Some((dir, version)) =
                 state::with(|browser| browser.config_dir.clone()).zip(version)
             {
-                let saved = serde_json::json!({ "version": version, "override": params });
+                let saved = crate::json::json!({ "version": version, "override": params });
                 let _ = fs::write(dir.join(BRANDS_FILE), saved.to_string());
             }
             BRANDS.with(|brands| *brands.borrow_mut() = Brands::Read(params.into()));
@@ -2455,7 +2426,7 @@ pub fn leave_page_fullscreen(core: &ICoreWebView2) -> bool {
 }
 
 pub fn run_script(core: &ICoreWebView2, script: &str) {
-    let params = serde_json::json!({ "expression": script, "userGesture": false });
+    let params = crate::json::json!({ "expression": script, "userGesture": false });
     devtools(core, "Runtime.evaluate", params, |_, _| {});
 }
 
@@ -2997,7 +2968,7 @@ mod tests {
 
     #[test]
     fn sites_see_edge_without_the_webview2_brand() {
-        let real = serde_json::json!({
+        let real = crate::json::json!({
             "brands": [{"brand": "Microsoft Edge", "version": "158"}, {"brand": "Chromium", "version": "158"},
                 {"brand": "Not.A/Brand", "version": "24"}, {"brand": "Microsoft Edge WebView2", "version": "158"}],
             "fullVersionList": [{"brand": "Microsoft Edge", "version": "158.0.4370.61"},
@@ -3006,9 +2977,9 @@ mod tests {
             "mobile": false, "bitness": "64", "wow64": false, "userAgent": "Mozilla/5.0 Edg/158.0.0.0",
         });
         let probe =
-            serde_json::json!({ "result": { "type": "string", "value": real.to_string() } });
-        let params: serde_json::Value =
-            serde_json::from_str(&edge_override(&probe.to_string()).unwrap()).unwrap();
+            crate::json::json!({ "result": { "type": "string", "value": real.to_string() } });
+        let params: crate::json::Value =
+            crate::json::parse(edge_override(&probe.to_string()).unwrap()).unwrap();
         let text = params.to_string();
         assert!(!text.contains("WebView2") && text.contains("Not.A/Brand"));
         assert_eq!(params["userAgent"], "Mozilla/5.0 Edg/158.0.0.0");

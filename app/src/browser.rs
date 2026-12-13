@@ -2081,7 +2081,7 @@ pub fn check_held() {
     };
     const COVERED: &str = "!!document.fullscreenElement||[...document.querySelectorAll('video')]\
         .some(v=>{const r=v.getBoundingClientRect();return r.width>=innerWidth-2&&r.height>=innerHeight-2})";
-    let ask = serde_json::json!({ "expression": COVERED, "returnByValue": true });
+    let ask = crate::json::json!({ "expression": COVERED, "returnByValue": true });
     privacy::devtools(&view.core, "Runtime.evaluate", ask, move |_, reply| {
         if HELD.get().is_none_or(|(held, _, _)| held != id) {
             return;
@@ -2542,13 +2542,13 @@ pub fn page_unreachable(id: u64, failed: &str) {
         // and Forward do not go to the failed one, which would fall back again.
         let replace = format!(
             "location.replace({})",
-            serde_json::Value::from(target.as_str())
+            crate::json::Value::from(target.as_str()).to_string()
         );
         let address = target.to_string();
         privacy::devtools(
             &view.core,
             "Runtime.evaluate",
-            serde_json::json!({ "expression": replace, "userGesture": false }),
+            crate::json::json!({ "expression": replace, "userGesture": false }),
             move |core, reply| {
                 if reply.is_none() {
                     unsafe {

@@ -11,7 +11,7 @@
 //! searches, addresses) and Microsoft's cached announcements are left out.
 
 use crate::customization::CustomizationConfig;
-use serde_json::{json, Value};
+use crate::json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -114,7 +114,7 @@ fn preferences(session_dir: &Path) -> PathBuf {
 }
 
 fn read(path: &Path) -> Option<Value> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+    crate::json::parse(fs::read(path).ok()?)
 }
 
 fn write(path: &Path, value: &Value) {
@@ -129,9 +129,9 @@ fn set(root: &mut Value, path: &[&str], value: Value) {
     let mut node = root;
     for name in &path[..path.len() - 1] {
         if !node.get(name).is_some_and(Value::is_object) {
-            node[name] = json!({});
+            node[*name] = json!({});
         }
-        node = &mut node[name];
+        node = &mut node[*name];
     }
     node[path[path.len() - 1]] = value;
 }
@@ -141,7 +141,7 @@ fn keep(settings: &mut Value) -> bool {
     let Value::Object(map) = settings else {
         return false;
     };
-    map.retain(|name, value| {
+    map.retain(|(name, value)| {
         value.as_str().is_some_and(|text| {
             text.len() <= MAX_VALUE
                 && !text.contains("://")
@@ -169,7 +169,12 @@ mod tests {
             "number": 3,
         });
         assert!(keep(&mut settings));
-        let mut names: Vec<_> = settings.as_object().unwrap().keys().cloned().collect();
+        let mut names: Vec<_> = settings
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
         names.sort_unstable();
         assert_eq!(
             names,

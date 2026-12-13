@@ -14,8 +14,8 @@
 //! kept page open and awake. Isolated tabs never read or write it. Those sites' cookies
 //! are also left alone while Fermata runs, when sites not open in a tab are forgotten.
 
+use crate::json::{json, Map, Value};
 use crate::{privacy, site, state};
-use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::PathBuf;
@@ -72,20 +72,20 @@ const ITEM_MAX: usize = 1 << 17;
 
 /// What `signed-in.bin` holds: the kept cookies, and the kept local storage by origin.
 /// (An older file is the list of cookies alone.)
-fn read() -> (Vec<Value>, Map<String, Value>) {
+fn read() -> (Vec<Value>, Map) {
     let saved = fs::read(path())
         .ok()
         .and_then(|sealed| crate::keepass::dpapi(&sealed, false))
-        .and_then(|json| serde_json::from_slice::<Value>(&json).ok());
+        .and_then(|json| crate::json::parse(&json));
     match saved {
         Some(Value::Array(cookies)) => (cookies, Map::new()),
-        Some(Value::Object(mut file)) => (
-            match file.remove("cookies") {
-                Some(Value::Array(cookies)) => cookies,
+        Some(mut file) => (
+            match file["cookies"].take() {
+                Value::Array(cookies) => cookies,
                 _ => Vec::new(),
             },
-            match file.remove("storage") {
-                Some(Value::Object(storage)) => storage,
+            match file["storage"].take() {
+                Value::Object(storage) => storage,
                 _ => Map::new(),
             },
         ),
@@ -151,8 +151,8 @@ pub fn restore(core: &ICoreWebView2, tab: u64) {
                 // Written before the site's own scripts run, on its pages only.
                 script: format!(
                     "if(location.origin==={})try{{for(const[k,v]of {})localStorage.setItem(k,v)}}catch(e){{}}",
-                    Value::from(origin.as_str()),
-                    items
+                    Value::from(origin.as_str()).to_string(),
+                    items.to_string()
                 ),
                 origin,
                 views: Vec::new(),
@@ -418,8 +418,11 @@ fn write(cookies: Option<Vec<Value>>, pages: Pages) {
     };
     let sites = kept_sites();
     let (_, mut storage) = read();
-    storage.extend(pages);
-    storage.retain(|origin, items| {
+    for (origin, items) in pages {
+        storage.retain(|(known, _)| *known != origin);
+        storage.push((origin, items));
+    }
+    storage.retain(|(origin, items)| {
         sites.contains(&origin_site(origin))
             && items.as_array().is_some_and(|items| !items.is_empty())
     });
@@ -428,7 +431,7 @@ fn write(cookies: Option<Vec<Value>>, pages: Pages) {
         let _ = fs::remove_file(path);
         return;
     }
-    let file = json!({ "cookies": cookies, "storage": storage });
+    let file = json!({ "cookies": cookies, "storage": Value::Object(storage) });
     let Some(sealed) = crate::keepass::dpapi(file.to_string().as_bytes(), true) else {
         return;
     };

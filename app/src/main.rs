@@ -10,6 +10,7 @@ mod default_browser;
 mod engine;
 mod find;
 mod glance;
+mod json;
 mod keep;
 mod keepass;
 mod lists;

@@ -344,7 +344,13 @@ fn send_sites(
     }
     // Lite's settings message for its lists takes every list to keep on; its popup's
     // filtering level 0 is "no filtering".
-    let orders = serde_json::to_string(sites).unwrap_or_default();
+    let orders = crate::json::Value::Array(
+        sites
+            .iter()
+            .map(|(site, on)| crate::json::json!([site, on]))
+            .collect(),
+    )
+    .to_string();
     let script = format!(
         "(async()=>{{const send=(m)=>chrome.runtime.sendMessage(m);\
          const on=(await send({{what:'getCurrentConfig'}}))?.enabledRulesets;\
@@ -360,7 +366,7 @@ fn send_sites(
         let Some(core) = sender else {
             return Ok(());
         };
-        let call = serde_json::json!({
+        let call = crate::json::json!({
             "expression": script,
             "awaitPromise": true,
             "userGesture": false,

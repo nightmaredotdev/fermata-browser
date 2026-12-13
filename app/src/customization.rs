@@ -1,4 +1,4 @@
-use serde::{de::IgnoredAny, Deserialize, Serialize};
+use crate::json::{Map, ToJson, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -26,12 +26,8 @@ pub const DEFAULT_FALLBACK_SEARCH_URL: &str = "https://html.duckduckgo.com/html/
 /// CUSTOMIZATION.md).
 pub const DEFAULT_SELF_HOSTED_SEARCH_URL: &str = "http://localhost:8080/search?q=%s";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct CustomizationConfig {
-    /// Removed setting (replaced by `theme`); still accepted in older files.
-    #[serde(skip_serializing)]
-    pub appearance: IgnoredAny,
     /// Light, dark, or Windows' setting for apps (the default). Windows' high contrast,
     /// when on, is used whatever this says.
     pub theme: Theme,
@@ -41,11 +37,6 @@ pub struct CustomizationConfig {
     pub privacy: PrivacyDeclaration,
     /// Search engine template; `%s` is replaced by the encoded query.
     pub search_url: String,
-    /// Removed setting: the fallback is now derived (the chosen engine behind a
-    /// self-hosted one; otherwise DuckDuckGo's page without scripts or Startpage). Fermata
-    /// accepted in older files.
-    #[serde(skip_serializing)]
-    pub fallback_search_url: IgnoredAny,
     /// Searches go to the self-hosted engine first; while it cannot be reached, the
     /// chosen engine (`search_url`) takes over, with fallbacks on.
     pub self_hosted_search: bool,
@@ -56,14 +47,12 @@ pub struct CustomizationConfig {
 impl Default for CustomizationConfig {
     fn default() -> Self {
         Self {
-            appearance: IgnoredAny,
             theme: Theme::default(),
             webpage: Webpage::default(),
             shortcuts: Shortcuts::default(),
             performance: Performance::default(),
             privacy: PrivacyDeclaration::default(),
             search_url: DEFAULT_SEARCH_URL.into(),
-            fallback_search_url: IgnoredAny,
             self_hosted_search: false,
             self_hosted_search_url: DEFAULT_SELF_HOSTED_SEARCH_URL.into(),
         }
@@ -71,8 +60,7 @@ impl Default for CustomizationConfig {
 }
 
 /// Fermata's colours, and the light or dark sites are told (see `toolbar::read_theme`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
     Windows,
@@ -80,26 +68,18 @@ pub enum Theme {
     Dark,
 }
 
-/// Read by hand from its name: serde's generated reader is about 900 bytes of the exe.
-impl<'de> Deserialize<'de> for Theme {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match String::deserialize(deserializer)?.as_str() {
-            "windows" => Ok(Theme::Windows),
-            "light" => Ok(Theme::Light),
-            "dark" => Ok(Theme::Dark),
-            _ => Err(serde::de::Error::custom(
-                "theme must be windows, light or dark",
-            )),
+impl Theme {
+    fn name(self) -> &'static str {
+        match self {
+            Theme::Windows => "windows",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Webpage {
-    /// Removed setting (reduced motion is always on); still accepted in older files.
-    #[serde(skip_serializing)]
-    pub reduce_motion: IgnoredAny,
     /// Off: pages load without running their scripts (Fermata's own scripts still run).
     pub javascript: bool,
     /// The engine's right-click menu on pages (Back, Refresh, Copy, Open link in new
@@ -114,7 +94,6 @@ pub struct Webpage {
 impl Default for Webpage {
     fn default() -> Self {
         Self {
-            reduce_motion: IgnoredAny,
             javascript: true,
             context_menu: true,
             drm: false,
@@ -122,12 +101,9 @@ impl Default for Webpage {
     }
 }
 
-// Unknown keys are ignored here, not refused, so a shortcut that was removed (such as
+// Unknown names are skipped here, not refused, so a shortcut that was removed (such as
 // `popOutSplit` or `splitRight`) does not make an older preferences file invalid.
-// Read by hand (see the `Deserialize` below): serde's generated reader for 26 fields
-// is about 18 KB of the exe.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Shortcuts {
     pub focus_address: String,
     pub new_tab: String,
@@ -235,40 +211,6 @@ impl Shortcuts {
     }
 }
 
-/// Reads the shortcuts: each one given replaces its default; unknown names (from older
-/// or newer versions) are skipped.
-impl<'de> Deserialize<'de> for Shortcuts {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Reader;
-        impl<'de> serde::de::Visitor<'de> for Reader {
-            type Value = Shortcuts;
-            fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
-                out.write_str("shortcuts")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Shortcuts, A::Error> {
-                let mut shortcuts = Shortcuts::default();
-                while let Some(name) = map.next_key::<String>()? {
-                    match shortcuts
-                        .slots()
-                        .into_iter()
-                        .find(|(known, _)| *known == name)
-                    {
-                        Some((_, slot)) => *slot = map.next_value()?,
-                        None => {
-                            map.next_value::<serde::de::IgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(shortcuts)
-            }
-        }
-        deserializer.deserialize_map(Reader)
-    }
-}
-
 /// Each action with its parsed combo, so key presses never re-parse the strings.
 pub fn shortcut_keys(shortcuts: &Shortcuts) -> Vec<(&'static str, (u32, u8))> {
     shortcuts
@@ -357,8 +299,7 @@ impl Default for Shortcuts {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Performance {
     pub max_live_tabs: usize,
     /// Pages are drawn by the CPU instead of the GPU: less memory, more CPU while
@@ -375,8 +316,7 @@ impl Default for Performance {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct PrivacyDeclaration {
     pub aggressive_ad_tracker_blocking: bool,
     pub clear_on_close: bool,
@@ -391,23 +331,12 @@ pub struct PrivacyDeclaration {
     pub forget_closed_sites: bool,
     /// A site without HTTPS is refused instead of loading over plain HTTP.
     pub strict_https: bool,
-    /// Was a setting; WebRTC now always uses only the main route (see profile.rs). Old
-    /// preferences files that still name it are read and the value ignored.
-    #[serde(skip_serializing)]
-    webrtc_main_route_only: serde::de::IgnoredAny,
     /// Pages send their address (the Referer) only to their own site. Applies to
     /// tabs opened after the setting changes.
     pub no_cross_site_referrer: bool,
-    /// Removed setting (copies are cleared after a fixed time, see `clipboard`); still
-    /// accepted in older files.
-    #[serde(skip_serializing)]
-    pub clipboard_clear_seconds: IgnoredAny,
     /// Permissions refused without asking (see `PERMISSIONS`); the rest are asked
     /// for, and an answer lasts until Fermata closes.
     pub refused_permissions: Vec<String>,
-    /// Removed setting (every download asks first); still accepted in older files.
-    #[serde(skip_serializing)]
-    pub ask_before_download: IgnoredAny,
     /// Fermata's window is left out of screenshots, recordings and screen sharing.
     pub hide_from_capture: bool,
     /// Copies are cleared from the clipboard after 10 seconds and when Fermata closes,
@@ -420,10 +349,6 @@ pub struct PrivacyDeclaration {
     /// Sites (such as `github.com`) whose sign-in survives closing Fermata: their lasting
     /// cookies are kept, encrypted for the Windows user (see `keep`).
     pub keep_signed_in: Vec<String>,
-    /// Removed setting: uBlock Origin Lite is now what "Block ads, trackers &
-    /// third-party cookies" blocks ads with. Fermata accepted in older files.
-    #[serde(skip_serializing)]
-    ublock: IgnoredAny,
     /// Hosts (such as `neverssl.com`) allowed over plain HTTP although strict HTTPS is
     /// on; HTTPS is still tried first.
     pub plain_http_sites: Vec<String>,
@@ -463,18 +388,14 @@ impl Default for PrivacyDeclaration {
             encrypted_dns: true,
             forget_closed_sites: true,
             strict_https: true,
-            webrtc_main_route_only: serde::de::IgnoredAny,
             no_cross_site_referrer: false,
-            clipboard_clear_seconds: IgnoredAny,
             refused_permissions: PERMISSIONS
                 .iter()
                 .filter(|(_, _, refused)| *refused)
                 .map(|(name, _, _)| (*name).to_owned())
                 .collect(),
-            ask_before_download: IgnoredAny,
             fallbacks: true,
             keep_signed_in: Vec::new(),
-            ublock: IgnoredAny,
             plain_http_sites: Vec::new(),
             unblocked_sites: Vec::new(),
             site_permissions: Vec::new(),
@@ -482,6 +403,214 @@ impl Default for PrivacyDeclaration {
             hide_from_capture: false,
             clear_copies: false,
         }
+    }
+}
+
+/// Where a setting of preferences.json is kept, to read it or write it.
+enum Slot<'a> {
+    Switch(&'a mut bool),
+    Text(&'a mut String),
+    Texts(&'a mut Vec<String>),
+    Count(&'a mut usize),
+    Theme(&'a mut Theme),
+    /// A group of settings. With `true`, names it does not know are skipped instead of
+    /// refused.
+    Group(Vec<(&'static str, Slot<'a>)>, bool),
+    /// A removed setting: still accepted in older files, and no longer written.
+    Gone,
+}
+
+impl CustomizationConfig {
+    /// Every setting by its name in preferences.json, in the order they are written.
+    fn slots(&mut self) -> Vec<(&'static str, Slot<'_>)> {
+        let webpage = &mut self.webpage;
+        let performance = &mut self.performance;
+        let privacy = &mut self.privacy;
+        vec![
+            ("appearance", Slot::Gone),
+            ("theme", Slot::Theme(&mut self.theme)),
+            (
+                "webpage",
+                Slot::Group(
+                    vec![
+                        ("reduceMotion", Slot::Gone),
+                        ("javascript", Slot::Switch(&mut webpage.javascript)),
+                        ("contextMenu", Slot::Switch(&mut webpage.context_menu)),
+                        ("drm", Slot::Switch(&mut webpage.drm)),
+                    ],
+                    false,
+                ),
+            ),
+            (
+                "shortcuts",
+                Slot::Group(
+                    self.shortcuts
+                        .slots()
+                        .into_iter()
+                        .map(|(name, slot)| (name, Slot::Text(slot)))
+                        .collect(),
+                    true,
+                ),
+            ),
+            (
+                "performance",
+                Slot::Group(
+                    vec![
+                        ("maxLiveTabs", Slot::Count(&mut performance.max_live_tabs)),
+                        (
+                            "softwareRendering",
+                            Slot::Switch(&mut performance.software_rendering),
+                        ),
+                    ],
+                    false,
+                ),
+            ),
+            (
+                "privacy",
+                Slot::Group(
+                    vec![
+                        (
+                            "aggressiveAdTrackerBlocking",
+                            Slot::Switch(&mut privacy.aggressive_ad_tracker_blocking),
+                        ),
+                        ("clearOnClose", Slot::Switch(&mut privacy.clear_on_close)),
+                        ("saveHistory", Slot::Switch(&mut privacy.save_history)),
+                        ("savePasswords", Slot::Switch(&mut privacy.save_passwords)),
+                        ("telemetry", Slot::Switch(&mut privacy.telemetry)),
+                        ("encryptedDns", Slot::Switch(&mut privacy.encrypted_dns)),
+                        (
+                            "forgetClosedSites",
+                            Slot::Switch(&mut privacy.forget_closed_sites),
+                        ),
+                        ("strictHttps", Slot::Switch(&mut privacy.strict_https)),
+                        ("webrtcMainRouteOnly", Slot::Gone),
+                        (
+                            "noCrossSiteReferrer",
+                            Slot::Switch(&mut privacy.no_cross_site_referrer),
+                        ),
+                        ("clipboardClearSeconds", Slot::Gone),
+                        (
+                            "refusedPermissions",
+                            Slot::Texts(&mut privacy.refused_permissions),
+                        ),
+                        ("askBeforeDownload", Slot::Gone),
+                        (
+                            "hideFromCapture",
+                            Slot::Switch(&mut privacy.hide_from_capture),
+                        ),
+                        ("clearCopies", Slot::Switch(&mut privacy.clear_copies)),
+                        ("fallbacks", Slot::Switch(&mut privacy.fallbacks)),
+                        ("keepSignedIn", Slot::Texts(&mut privacy.keep_signed_in)),
+                        ("ublock", Slot::Gone),
+                        ("plainHttpSites", Slot::Texts(&mut privacy.plain_http_sites)),
+                        ("unblockedSites", Slot::Texts(&mut privacy.unblocked_sites)),
+                        (
+                            "sitePermissions",
+                            Slot::Texts(&mut privacy.site_permissions),
+                        ),
+                        (
+                            "resistFingerprinting",
+                            Slot::Switch(&mut privacy.resist_fingerprinting),
+                        ),
+                    ],
+                    false,
+                ),
+            ),
+            ("searchUrl", Slot::Text(&mut self.search_url)),
+            ("fallbackSearchUrl", Slot::Gone),
+            (
+                "selfHostedSearch",
+                Slot::Switch(&mut self.self_hosted_search),
+            ),
+            (
+                "selfHostedSearchUrl",
+                Slot::Text(&mut self.self_hosted_search_url),
+            ),
+        ]
+    }
+
+    /// Reads preferences.json: each setting given replaces its default.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let value = crate::json::parse(text).ok_or("it is not valid JSON")?;
+        let mut config = Self::default();
+        read_slots(&mut config.slots(), &value, false, "")?;
+        Ok(config)
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut map = Map::new();
+        write_slots(self.clone().slots(), &mut map);
+        Value::Object(map).to_string()
+    }
+}
+
+fn read_slots(
+    slots: &mut [(&'static str, Slot)],
+    value: &Value,
+    lenient: bool,
+    at: &str,
+) -> Result<(), String> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| format!("{} must be an object", at.trim_end_matches('.')))?;
+    for (name, value) in map {
+        let Some((_, slot)) = slots.iter_mut().find(|(known, _)| known == name) else {
+            if lenient {
+                continue;
+            }
+            return Err(format!("{at}{name} is not a setting"));
+        };
+        let wrong = || format!("{at}{name} is not the right kind of value");
+        match slot {
+            Slot::Switch(to) => **to = value.as_bool().ok_or_else(wrong)?,
+            Slot::Text(to) => **to = value.as_str().ok_or_else(wrong)?.to_owned(),
+            Slot::Texts(to) => {
+                **to = value
+                    .as_array()
+                    .and_then(|list| {
+                        list.iter()
+                            .map(|item| item.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .ok_or_else(wrong)?;
+            }
+            Slot::Count(to) => {
+                **to = value
+                    .as_u64()
+                    .and_then(|count| usize::try_from(count).ok())
+                    .ok_or_else(wrong)?;
+            }
+            Slot::Theme(to) => {
+                **to = [Theme::Windows, Theme::Light, Theme::Dark]
+                    .into_iter()
+                    .find(|theme| value.as_str() == Some(theme.name()))
+                    .ok_or("theme must be windows, light or dark")?;
+            }
+            Slot::Group(inner, lenient) => {
+                read_slots(inner, value, *lenient, &format!("{at}{name}."))?;
+            }
+            Slot::Gone => {}
+        }
+    }
+    Ok(())
+}
+
+fn write_slots(slots: Vec<(&'static str, Slot)>, out: &mut Map) {
+    for (name, slot) in slots {
+        let value = match slot {
+            Slot::Switch(value) => Value::Bool(*value),
+            Slot::Text(value) => value.to_json(),
+            Slot::Texts(value) => value.to_json(),
+            Slot::Count(value) => value.to_json(),
+            Slot::Theme(value) => value.name().into(),
+            Slot::Group(inner, _) => {
+                let mut map = Map::new();
+                write_slots(inner, &mut map);
+                Value::Object(map)
+            }
+            Slot::Gone => continue,
+        };
+        out.push((name.to_owned(), value));
     }
 }
 
@@ -502,7 +631,7 @@ pub fn load_or_create(config_dir: &Path) -> Result<CustomizationConfig, String> 
 
     let source = fs::read_to_string(&path)
         .map_err(|error| format!("Could not read visual preferences: {error}"))?;
-    let mut config: CustomizationConfig = serde_json::from_str(&source)
+    let mut config = CustomizationConfig::from_json(&source)
         .map_err(|error| format!("The visual preferences file is invalid: {error}"))?;
     validate(&config)?;
     if move_self_hosted_search(&mut config) {
@@ -520,9 +649,7 @@ pub fn save(config_dir: &Path, config: CustomizationConfig) -> Result<Customizat
 fn write_preferences(config_dir: &Path, config: &CustomizationConfig) -> Result<(), String> {
     fs::create_dir_all(config_dir)
         .map_err(|error| format!("Could not create the preferences directory: {error}"))?;
-    let json = serde_json::to_string(config)
-        .map_err(|error| format!("Could not encode visual preferences: {error}"))?;
-    fs::write(preferences_path(config_dir), json)
+    fs::write(preferences_path(config_dir), config.to_json())
         .map_err(|error| format!("Could not save visual preferences: {error}"))
 }
 
@@ -681,21 +808,22 @@ mod tests {
         let names: Vec<&str> = shortcuts.actions().iter().map(|(name, _)| *name).collect();
         let slots: Vec<&str> = shortcuts.slots().iter().map(|(name, _)| *name).collect();
         assert_eq!(names, slots);
-        let read: Shortcuts =
-            serde_json::from_str(r#"{"newTab":"Ctrl+N","gone":"Ctrl+Q"}"#).unwrap();
-        assert_eq!(read.new_tab, "Ctrl+N");
-        assert_eq!(read.close_tab, "Ctrl+W");
-        let written = serde_json::to_string(&read).unwrap();
-        let again: Shortcuts = serde_json::from_str(&written).unwrap();
-        assert_eq!(again.actions(), read.actions());
-        assert!(serde_json::from_str::<Shortcuts>(r#"{"newTab":3}"#).is_err());
+        let read =
+            CustomizationConfig::from_json(r#"{"shortcuts":{"newTab":"Ctrl+N","gone":"Ctrl+Q"}}"#)
+                .unwrap();
+        assert_eq!(read.shortcuts.new_tab, "Ctrl+N");
+        assert_eq!(read.shortcuts.close_tab, "Ctrl+W");
+        let again = CustomizationConfig::from_json(&read.to_json()).unwrap();
+        assert_eq!(again.shortcuts.actions(), read.shortcuts.actions());
+        assert!(CustomizationConfig::from_json(r#"{"shortcuts":{"newTab":3}}"#).is_err());
     }
 
     #[test]
     fn the_old_webrtc_setting_is_read_and_ignored() {
-        let config: CustomizationConfig =
-            serde_json::from_str(r#"{"privacy": {"webrtcMainRouteOnly": false}}"#).unwrap();
-        let saved = serde_json::to_string(&config).unwrap();
+        let config =
+            CustomizationConfig::from_json(r#"{"privacy": {"webrtcMainRouteOnly": false}}"#)
+                .unwrap();
+        let saved = config.to_json();
         assert!(!saved.contains("webrtc"));
     }
 
@@ -769,7 +897,7 @@ mod tests {
     #[test]
     fn a_home_network_engine_becomes_the_self_hosted_one() {
         let source = r#"{"searchUrl":"http://localhost:8080/search?q=%s","fallbackSearchUrl":"https://html.duckduckgo.com/html/?q=%s"}"#;
-        let mut config: CustomizationConfig = serde_json::from_str(source).unwrap();
+        let mut config = CustomizationConfig::from_json(source).unwrap();
         assert!(move_self_hosted_search(&mut config));
         assert!(config.self_hosted_search);
         assert_eq!(
@@ -777,9 +905,7 @@ mod tests {
             "http://localhost:8080/search?q=%s"
         );
         assert_eq!(config.search_url, DEFAULT_SEARCH_URL);
-        assert!(!serde_json::to_string(&config)
-            .unwrap()
-            .contains("fallbackSearchUrl"));
+        assert!(!config.to_json().contains("fallbackSearchUrl"));
         // A public custom engine stays the engine.
         config.search_url = "https://search.example/?q=%s".into();
         assert!(!move_self_hosted_search(&mut config));
@@ -873,8 +999,9 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_still_rejected() {
-        let value = serde_json::json!({ "webpage": { "unexpected": true } });
-        assert!(serde_json::from_value::<CustomizationConfig>(value).is_err());
+        let source = r#"{ "webpage": { "unexpected": true } }"#;
+        assert!(CustomizationConfig::from_json(source).is_err());
+        assert!(CustomizationConfig::from_json(r#"{ "unexpected": 1 }"#).is_err());
     }
 }
 
@@ -886,7 +1013,7 @@ mod older_files {
     fn removed_shortcuts_are_ignored() {
         let source =
             r#"{"shortcuts":{"popOutSplit":"Ctrl+Alt+Shift+Backspace","newTab":"Ctrl+N"}}"#;
-        let config: CustomizationConfig = serde_json::from_str(source).unwrap();
+        let config = CustomizationConfig::from_json(source).unwrap();
         assert_eq!(config.shortcuts.new_tab, "Ctrl+N");
         assert!(validate(&config).is_ok());
     }
@@ -895,7 +1022,7 @@ mod older_files {
     fn files_without_newer_settings_still_load() {
         let source =
             r#"{"performance":{"maxLiveTabs":2},"privacy":{"aggressiveAdTrackerBlocking":true}}"#;
-        let config: CustomizationConfig = serde_json::from_str(source).unwrap();
+        let config = CustomizationConfig::from_json(source).unwrap();
         assert_eq!(config.performance.max_live_tabs, 2);
         assert!(!config.performance.software_rendering);
         // Newer privacy settings take their defaults.
@@ -915,19 +1042,19 @@ mod older_files {
     #[test]
     fn the_theme_follows_windows_unless_chosen() {
         assert_eq!(CustomizationConfig::default().theme, Theme::Windows);
-        let config: CustomizationConfig = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        let config = CustomizationConfig::from_json(r#"{"theme":"light"}"#).unwrap();
         assert_eq!(config.theme, Theme::Light);
-        let written = serde_json::to_string(&CustomizationConfig::default()).unwrap();
+        let written = CustomizationConfig::default().to_json();
         assert!(written.contains(r#""theme":"windows""#));
-        assert!(serde_json::from_str::<CustomizationConfig>(r#"{"theme":"blue"}"#).is_err());
+        assert!(CustomizationConfig::from_json(r#"{"theme":"blue"}"#).is_err());
     }
 
     #[test]
     fn removed_settings_still_load_and_are_not_written_back() {
         let source = r#"{"appearance":{"theme":"light"},"webpage":{"reduceMotion":false},"privacy":{"clipboardClearSeconds":60,"askBeforeDownload":"never"}}"#;
-        let config: CustomizationConfig = serde_json::from_str(source).unwrap();
+        let config = CustomizationConfig::from_json(source).unwrap();
         assert!(validate(&config).is_ok());
-        let written = serde_json::to_string(&config).unwrap();
+        let written = config.to_json();
         for removed in [
             "appearance",
             "reduceMotion",

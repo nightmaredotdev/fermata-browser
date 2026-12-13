@@ -12,10 +12,10 @@
 //! The pipe is read on the UI thread with a short timer, so waiting for KeePassXC (for
 //! example while the user approves or unlocks) never blocks Fermata.
 
+use crate::json::{json, Value};
 use crate::{state, toolbar, window};
 use crypto_box::aead::Aead;
 use crypto_box::{PublicKey, SalsaBox, SecretKey};
-use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -393,8 +393,7 @@ fn open(request: &Request, reply: &Value) -> Result<Value, String> {
     let plain = SalsaBox::new(host_key, &request.secret)
         .decrypt((&nonce).into(), sealed.as_slice())
         .map_err(|_| "Could not decrypt KeePassXC's reply.")?;
-    let plain: Value =
-        serde_json::from_slice(&plain).map_err(|_| "KeePassXC sent an unexpected reply.")?;
+    let plain: Value = crate::json::parse(&plain).ok_or("KeePassXC sent an unexpected reply.")?;
     if plain["nonce"].as_str() != reply["nonce"].as_str() {
         return Err("KeePassXC's reply did not match the request.".into());
     }
@@ -426,8 +425,7 @@ fn fill_page(request: &Request, login: &str, password: &str, index: usize, count
     let Some(core) = core else {
         return toolbar::toast("The tab closed before KeePassXC answered.");
     };
-    let arguments =
-        serde_json::to_string(&[request.host.as_str(), login, password]).unwrap_or_default();
+    let arguments = json!([request.host.as_str(), login, password]).to_string();
     let script = format!("({FILL_SCRIPT})(...{arguments})");
     let host = request.host.clone();
     let tab = request.tab;
@@ -525,15 +523,16 @@ fn read(request: &mut Request) -> Result<(), String> {
 /// Takes the first complete JSON message from what has arrived. The pipe has no
 /// framing, so messages are told apart by parsing.
 fn take_message(received: &mut Vec<u8>) -> Option<Value> {
-    let mut stream = serde_json::Deserializer::from_slice(received).into_iter::<Value>();
-    match stream.next()? {
-        Ok(value) => {
-            let used = stream.byte_offset();
+    if received.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    match crate::json::parse_first(received) {
+        Ok((value, used)) => {
             received.drain(..used);
             Some(value)
         }
-        Err(error) if error.is_eof() => None,
-        Err(_) => {
+        Err(true) => None,
+        Err(false) => {
             received.clear();
             None
         }
@@ -609,7 +608,7 @@ fn pairing_path() -> Option<PathBuf> {
 fn load_pairing() -> Option<Pairing> {
     let sealed = std::fs::read(pairing_path()?).ok()?;
     let plain = dpapi(&sealed, false)?;
-    let value: Value = serde_json::from_slice(&plain).ok()?;
+    let value = crate::json::parse(&plain)?;
     Some(Pairing {
         id: value["id"].as_str()?.to_owned(),
         key: value["key"].as_str()?.to_owned(),

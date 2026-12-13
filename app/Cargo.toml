@@ -19,8 +19,6 @@ oxc = { version = "=0.158.0", default-features = false, features = ["minifier", 
 [dependencies]
 # KeePassXC's browser protocol encrypts with NaCl crypto_box (X25519 + XSalsa20-Poly1305).
 crypto_box = { version = "0.9", default-features = false, features = ["salsa20", "alloc"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 url = "2"
 # Domain names: Fermata turns typed international ones into punycode itself (see
 # `browser::ascii_host`), so the URL parser gets the ASCII-only IDNA back end, without
