@@ -54,6 +54,21 @@ runs each unless noted.
 - Dropping a hidden YouTube page to 144p freed only about 18 MB and none of the GPU
   process, so Fermata does not do it.
 
+## Idle, and what the engine does on its own (2026-12-13)
+
+example.com open, three minutes idle, Fermata's engine flags, a fresh profile:
+
+- Fermata itself: no measurable CPU in a minute (3.6 MB private). The engine: 16 ms
+  of CPU a minute, in 6 processes (browser, GPU, network, storage, crash handler, the
+  page), about 189 MB private; uBlock Origin Lite's process had exited.
+- No traffic of the engine's own: the only connections were the encrypted DNS
+  resolvers and the page. The plain DNS lookups were for the resolvers' own
+  addresses and for Windows' proxy auto-detection (`wpad`), which follows Windows'
+  "Automatically detect settings". The IPv6 "connections" in its log are a routing
+  check that sends nothing.
+- So no engine feature was found to switch off: there was no spare process and no
+  background download to save.
+
 ## Defaults
 
 - One live content tab (`maxLiveTabs: 1`); a split (up to four pages) counts as one,
