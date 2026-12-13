@@ -151,10 +151,14 @@ abandoned profiles are removed before a later session starts.
   sites chosen, the lasting cookies (what a "remember me" sign-in sets) are kept in
   `signed-in.bin` next to `preferences.json`, encrypted for the Windows user (DPAPI),
   so they are useless copied to another account or PC. They are put back when the
-  engine first starts, and their cookies are not forgotten while Fermata runs. Cookies
-  that end with the session and other site storage are not kept, so a site that
-  keeps its sign-in there still signs out. The file is written after a page of a
-  kept site loads and when Fermata closes; it is deleted once no site is kept.
+  engine first starts, and their cookies are not forgotten while Fermata runs. The
+  local storage of the kept sites' pages is kept the same way (up to 1 MB per site,
+  without single items over 128 KB), since some sites keep their sign-in there
+  (Discord): a script puts it back before the site's own scripts run, once per run,
+  so signing out stays signed out. Cookies that end with the session and other site
+  storage (databases, caches) are not kept. The file is written after a page of a
+  kept site loads, before one goes to sleep in the background, and when Fermata
+  closes (from every kept page open); it is deleted once nothing is kept.
   Isolated tabs never use it.
 - Bookmarks are kept in `bookmarks.txt` next to `preferences.json`, as plain text
   (address and title). The downloads list (`Ctrl+J`) is kept only in memory, like

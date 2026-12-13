@@ -1121,17 +1121,24 @@ pub fn freeze_timer() {
             .filter_map(|tab| {
                 let view = tab.live_view()?;
                 tab.frozen = true;
-                Some(view)
+                Some((tab.id, view))
             })
             .collect::<Vec<_>>()
     })
     .unwrap_or_default();
-    for view in views {
-        if let Ok(core) = view.core.cast::<ICoreWebView2_3>() {
-            unsafe {
-                let _ =
-                    core.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
-            }
+    for (id, view) in views {
+        let Ok(core) = view.core.cast::<ICoreWebView2_3>() else {
+            continue;
+        };
+        let suspend = move || unsafe {
+            let _ = core.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+        };
+        // A kept site's page is saved first (its sign-in may have changed without a
+        // page load); frozen, it could not be read.
+        if crate::keep::kept_origin(&view.core).is_some() {
+            crate::keep::save(&view.core, id, suspend);
+        } else {
+            suspend();
         }
     }
 }
@@ -1755,7 +1762,7 @@ pub fn toggle_keep_signed_in(site: &str) {
     }
     run(Action::Preferences(Box::new(config)));
     toolbar::toast(&if keeping {
-        format!("{site} stays signed in; only its cookies are kept")
+        format!("{site} stays signed in")
     } else {
         format!("{site} is signed out when Fermata closes")
     });

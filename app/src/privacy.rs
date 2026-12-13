@@ -573,6 +573,18 @@ fn on_media(
     found: fn(&serde_json::Value) -> bool,
     then: impl FnOnce(Option<serde_json::Value>) + 'static,
 ) {
+    on_media_boxed(core, tab, function, extra, group, found, Box::new(then));
+}
+
+fn on_media_boxed(
+    core: &ICoreWebView2,
+    tab: u64,
+    function: &'static str,
+    extra: serde_json::Value,
+    group: &'static str,
+    found: fn(&serde_json::Value) -> bool,
+    then: Box<dyn FnOnce(Option<serde_json::Value>)>,
+) {
     let known = MEDIA_LISTS.with(|lists| {
         lists
             .borrow()
@@ -634,6 +646,17 @@ fn call_found_media(
     group: &'static str,
     then: impl FnOnce(Option<serde_json::Value>) + 'static,
 ) {
+    call_found_media_boxed(core, tab, function, extra, group, Box::new(then));
+}
+
+fn call_found_media_boxed(
+    core: &ICoreWebView2,
+    tab: u64,
+    function: &'static str,
+    extra: serde_json::Value,
+    group: &'static str,
+    then: Box<dyn FnOnce(Option<serde_json::Value>)>,
+) {
     find_media(core, tab, move |core, list| {
         let Some(list) = list else {
             return then(None);
@@ -669,6 +692,12 @@ fn find_media(
     tab: u64,
     then: impl FnOnce(&ICoreWebView2, Option<String>) + 'static,
 ) {
+    find_media_boxed(core, tab, Box::new(then));
+}
+
+type FoundMedia = Box<dyn FnOnce(&ICoreWebView2, Option<String>)>;
+
+fn find_media_boxed(core: &ICoreWebView2, tab: u64, then: FoundMedia) {
     let prototype = serde_json::json!({
         "expression": "HTMLMediaElement.prototype",
         "objectGroup": "fermata-query",
@@ -772,6 +801,17 @@ pub fn change_volume(
     audible: bool,
     done: impl FnOnce(u32) + 'static,
 ) {
+    change_volume_boxed(core, tab, step, to, audible, Box::new(done));
+}
+
+fn change_volume_boxed(
+    core: &ICoreWebView2,
+    tab: u64,
+    step: f64,
+    to: Option<f64>,
+    audible: bool,
+    done: Box<dyn FnOnce(u32)>,
+) {
     const VOLUME: &str = "function(step,to,audible){const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const playing=all.filter((media)=>!media.paused);if(!all.length||(audible&&!playing.length))return null;let volume=null;for(const media of playing.length?playing:all){const next=to===null?Math.max(Math.min(media.volume,0.1),media.volume+step):Math.max(0.1,to);if(next!==media.volume)media.volume=Math.round(Math.min(1,next)*100)/100;if(volume===null)volume=media.volume}return volume}";
     let extra = serde_json::json!({
         "arguments": [{ "value": step }, { "value": to }, { "value": audible }],
@@ -858,6 +898,15 @@ pub fn now_playing(
     tab: u64,
     look_again: bool,
     then: impl FnOnce(Option<NowPlaying>) + 'static,
+) {
+    now_playing_boxed(core, tab, look_again, Box::new(then));
+}
+
+fn now_playing_boxed(
+    core: &ICoreWebView2,
+    tab: u64,
+    look_again: bool,
+    then: Box<dyn FnOnce(Option<NowPlaying>)>,
 ) {
     const READ: &str = "function(event){const all=[];for(const media of this){try{media.paused;all.push(media)}catch(e){}}const main=all.find((media)=>!media.paused)||all.filter((media)=>media.currentTime>0).sort((a,b)=>b.currentTime-a.currentTime)[0]||all[0];const ask={};dispatchEvent(new CustomEvent(event,{detail:ask}));const data=navigator.mediaSession&&navigator.mediaSession.metadata;return{title:data?data.title:'',artist:data?data.artist:'',actions:ask.actions||[],playing:!!main&&!main.paused,position:main?main.currentTime:null,duration:main&&isFinite(main.duration)?main.duration:null}}";
     let extra = serde_json::json!({
@@ -1344,6 +1393,15 @@ fn replace_item(
     item: &ICoreWebView2ContextMenuItem,
     chosen: impl Fn() + 'static,
 ) {
+    replace_item_boxed(items, index, item, Box::new(chosen));
+}
+
+fn replace_item_boxed(
+    items: &ICoreWebView2ContextMenuItemCollection,
+    index: u32,
+    item: &ICoreWebView2ContextMenuItem,
+    chosen: Box<dyn Fn()>,
+) {
     let Some(environment) = crate::engine::running()
         .and_then(|environment| environment.cast::<ICoreWebView2Environment9>().ok())
     else {
@@ -1399,8 +1457,21 @@ fn lift_lone_items(items: &ICoreWebView2ContextMenuItemCollection) -> windows::c
 pub fn devtools(
     core: &ICoreWebView2,
     method: &str,
-    mut params: serde_json::Value,
+    params: serde_json::Value,
     then: impl FnOnce(&ICoreWebView2, Option<serde_json::Value>) + 'static,
+) {
+    // One copy of the call below serves every caller (it would be compiled again for
+    // each one's `then`).
+    call_devtools(core, method, params, Box::new(then));
+}
+
+type DevtoolsReply = Box<dyn FnOnce(&ICoreWebView2, Option<serde_json::Value>)>;
+
+fn call_devtools(
+    core: &ICoreWebView2,
+    method: &str,
+    mut params: serde_json::Value,
+    then: DevtoolsReply,
 ) {
     // Fermata's own media controls act for the user: pages may only start sound after a
     // user action, and a click on the tab's dot is one (`run_script` says otherwise).
@@ -2410,6 +2481,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
             &MEDIA_SCRIPT.replace("FERMATA_MEDIA_EVENT", media_event()),
         )?;
         crate::keep::restore(core, tab);
+        crate::keep::add_storage(core, tab);
         sweep_if_pending(core);
         if state::with(|browser| browser.config.privacy.no_cross_site_referrer).unwrap_or(false) {
             add_script(core, REFERRER_SCRIPT)?;
