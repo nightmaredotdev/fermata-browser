@@ -1,5 +1,8 @@
 # Builds app/icons/icon.ico (embedded in the exe through fermata.rc) from app/icons/icon.svg.
 # Microsoft Edge draws the SVG at each size, so small sizes are drawn, not scaled down.
+# Then run scripts/compress_icon.py, which makes the images smaller, pixels unchanged.
+# Every size is needed: without 20 and 40 px, Windows scales others at 125% and the
+# icon blurs.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $svg = Join-Path $root 'app\icons\icon.svg'

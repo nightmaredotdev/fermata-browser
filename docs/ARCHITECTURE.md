@@ -124,7 +124,9 @@ exe is about a quarter smaller than a plain `cargo build --release`, which still
 and puts the exe in `app/target/release`. `build.rs` embeds the icon (`fermata.rc`) and a
 manifest for Common Controls 6, which the address box's placeholder text needs. The
 icon is drawn in `app/icons/icon.svg`; `scripts/generate_icon.ps1` rebuilds
-`icon.ico` from it, with Microsoft Edge drawing each size.
+`icon.ico` from it, with Microsoft Edge drawing each size, and
+`scripts/compress_icon.py` then makes its images about a quarter smaller without
+changing a pixel.
 Fermata is Windows-only.
 
 ## Releases
