@@ -71,6 +71,10 @@ runs each unless noted.
 - A tab that slept opens again where it was scrolled: the position is read when the
   tab is left, and restored once the page has loaded again, retried for up to three
   seconds while the page fills in, unless you scroll, click or press a key first.
+  Its video or audio goes on from where it was, paused if it was: the page is asked
+  as the tab goes to sleep (its view closes once it answers, or after two seconds),
+  and the player is set back there once it exists, for up to 20 seconds, unless you
+  click or press a key first. Not near either end, nor for a live stream.
 - Unload an inactive tab when Windows reports at least 85% memory load or 1 GB or
   less available memory.
 - Pause background media and CSS animations before hiding a page that stays live,

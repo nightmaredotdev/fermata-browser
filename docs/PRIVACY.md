@@ -157,8 +157,10 @@ abandoned profiles are removed before a later session starts.
   (Discord): a script puts it back before the site's own scripts run, once per run,
   so signing out stays signed out. Cookies that end with the session and other site
   storage (databases, caches) are not kept. The file is written after a page of a
-  kept site loads, before one goes to sleep in the background, and when Fermata
-  closes (from every kept page open); it is deleted once nothing is kept.
+  kept site loads, before one goes to sleep in the background, on switching from
+  Fermata to another app (at most once a minute, since sites such as Google renew
+  their sign-in cookies in the background), and when Fermata closes (from every kept
+  page open); it is deleted once nothing is kept.
   Isolated tabs never use it.
 - Bookmarks are kept in `bookmarks.txt` next to `preferences.json`, as plain text
   (address and title). The downloads list (`Ctrl+J`) is kept only in memory, like
@@ -253,7 +255,8 @@ abandoned profiles are removed before a later session starts.
   in the same isolated world notes which text fields you typed into. When the tab is
   hidden Fermata asks it whether any still holds typed text, and where the page is
   scrolled (to scroll back there if the tab sleeps); the text itself is never read
-  out of the page.
+  out of the page. Where its video had got to is read the same way, through the
+  engine, when the tab sleeps.
 - "Hide from screenshots and screen sharing" (a setting, off by default) leaves
   Fermata's window, page included, out of screenshots, recordings and screen sharing,
   so sharing the whole screen does not show it. Fermata's own screenshots then miss it

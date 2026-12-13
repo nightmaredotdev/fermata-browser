@@ -9,7 +9,8 @@
 //! and opened again.
 //!
 //! The file is written after a page of a kept site finishes loading, before one is
-//! frozen in the background, and when Fermata closes with a page open, reading every
+//! frozen in the background, on leaving Fermata for another app (at most once a
+//! minute, see `save_soon`), and when Fermata closes with a page open, reading every
 //! kept page open and awake. Isolated tabs never read or write it. Those sites' cookies
 //! are also left alone while Fermata runs, when sites not open in a tab are forgotten.
 
@@ -30,6 +31,23 @@ use webview2_com::{
 use windows::core::{Interface, HSTRING};
 
 const FILE: &str = "signed-in.bin";
+
+/// How often at most the sign-ins are saved on leaving Fermata for another app.
+const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Fermata's window lost the focus to another app: the kept sign-ins are saved, at
+/// most once a minute. Sites renew their cookies without loading a page (Google every
+/// few minutes), so a run that ends without closing normally loses little.
+pub fn save_soon() {
+    thread_local! {
+        static LAST: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    }
+    if kept_sites().is_empty() || LAST.get().is_some_and(|last| last.elapsed() < SAVE_EVERY) {
+        return;
+    }
+    LAST.set(Some(std::time::Instant::now()));
+    crate::browser::run(crate::browser::Action::SaveSignIns);
+}
 
 /// What runs once saving is over.
 type Then = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
@@ -168,9 +186,9 @@ pub fn restore(core: &ICoreWebView2, tab: u64) {
         }
         Ok(())
     })();
-    if let Err(error) = result {
-        eprintln!("Fermata could not restore kept sign-ins: {error}");
-    }
+    // Fermata has no console to report a failure on (and the code to print one would
+    // cost kilobytes); what failed is simply left out.
+    let _ = result;
 }
 
 /// Gives a new view of the main profile the scripts that put saved local storage back,
@@ -282,8 +300,7 @@ pub fn save(core: &ICoreWebView2, tab: u64, then: impl FnOnce() + 'static) {
                 )
             })
     };
-    if let Err(error) = result {
-        eprintln!("Fermata could not save kept sign-ins: {error}");
+    if result.is_err() {
         finish(&then);
     }
 }

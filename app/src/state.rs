@@ -67,6 +67,9 @@ pub struct Tab {
     /// Set when a view is made for a sleeping tab: the scroll position to go back to
     /// once its page has loaded.
     pub restore: Option<(String, f64, f64)>,
+    /// Where the page's video or audio had got to when the tab went to sleep (its
+    /// address, seconds, whether paused), so it goes on from there once woken.
+    pub media: Option<(String, f64, bool)>,
     /// Sites the tab's page went through since an address was last chosen in Fermata
     /// (redirects, sign-in pages on another site): they count as open, so forgetting
     /// closed sites does not end a sign-in halfway (see `privacy::open_sites`).
@@ -103,6 +106,7 @@ impl Tab {
             typed: false,
             scroll: None,
             restore: None,
+            media: None,
             passed: Vec::new(),
             trail: Vec::new(),
             ahead: Vec::new(),

@@ -135,6 +135,8 @@ pub struct Shortcuts {
     pub next_tab: String,
     pub previous_tab: String,
     pub reopen_tab: String,
+    /// Opens the tab's page again in a new tab beside it.
+    pub duplicate_tab: String,
     pub customize: String,
     /// Fills a login from KeePassXC.
     pub fill_login: String,
@@ -173,7 +175,7 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     /// UI action names paired with their configured key combos.
-    pub fn actions(&self) -> [(&'static str, &str); 23] {
+    pub fn actions(&self) -> [(&'static str, &str); 24] {
         [
             ("focusAddress", &self.focus_address),
             ("newTab", &self.new_tab),
@@ -181,6 +183,7 @@ impl Shortcuts {
             ("nextTab", &self.next_tab),
             ("previousTab", &self.previous_tab),
             ("reopenTab", &self.reopen_tab),
+            ("duplicateTab", &self.duplicate_tab),
             ("customize", &self.customize),
             ("fillLogin", &self.fill_login),
             ("devTools", &self.dev_tools),
@@ -202,7 +205,7 @@ impl Shortcuts {
     }
 
     /// The same, to change: one place per setting name.
-    fn slots(&mut self) -> [(&'static str, &mut String); 23] {
+    fn slots(&mut self) -> [(&'static str, &mut String); 24] {
         [
             ("focusAddress", &mut self.focus_address),
             ("newTab", &mut self.new_tab),
@@ -210,6 +213,7 @@ impl Shortcuts {
             ("nextTab", &mut self.next_tab),
             ("previousTab", &mut self.previous_tab),
             ("reopenTab", &mut self.reopen_tab),
+            ("duplicateTab", &mut self.duplicate_tab),
             ("customize", &mut self.customize),
             ("fillLogin", &mut self.fill_login),
             ("devTools", &mut self.dev_tools),
@@ -331,6 +335,7 @@ impl Default for Shortcuts {
             next_tab: "Ctrl+Tab".into(),
             previous_tab: "Ctrl+Shift+Tab".into(),
             reopen_tab: "Ctrl+Shift+T".into(),
+            duplicate_tab: "Ctrl+Shift+K".into(),
             customize: "Ctrl+,".into(),
             fill_login: "Ctrl+Shift+L".into(),
             dev_tools: "F12".into(),

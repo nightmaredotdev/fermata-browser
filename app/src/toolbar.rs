@@ -163,6 +163,31 @@ mod native {
 
     thread_local! {
         static THEME: Cell<Palette> = const { Cell::new(DARK) };
+        /// How far the downloads saving have got, in thousandths, or `None` while none
+        /// is (see `set_download`).
+        static DOWNLOAD: Cell<Option<u16>> = const { Cell::new(None) };
+    }
+
+    /// Shows how far the downloads saving have got together (0 to 1, or below 0 when
+    /// their size is not known), as a ring around the address box filling from the
+    /// left; `None` takes it away.
+    pub fn set_download(progress: Option<f64>) {
+        let thousandths = progress.map(|progress| (progress.clamp(-0.001, 1.0) * 1000.0) as i16);
+        // Redrawn only when it moved a pixel's worth (two thousandths).
+        let before = DOWNLOAD.get();
+        let now = thousandths.map(|value| value.max(-1) as u16);
+        let moved = match (before, now) {
+            (Some(before), Some(now)) => {
+                before.abs_diff(now) >= 2 || (before == u16::MAX) != (now == u16::MAX)
+            }
+            (before, now) => before.is_some() != now.is_some(),
+        };
+        if moved {
+            DOWNLOAD.set(now);
+            if let Some(hwnd) = hwnd_of(&TOOLBAR) {
+                unsafe { invalidate(hwnd) };
+            }
+        }
     }
 
     /// The colours in use (see `read_theme`).
@@ -2501,10 +2526,11 @@ mod native {
     const ACTION_IDS: usize = 130;
     /// Shortcut names (see `browser::shortcut`) and labels, with `None` between groups.
     /// The first group of page actions needs a web page.
-    const ACTIONS: [Option<(&str, &str)>; 17] = [
+    const ACTIONS: [Option<(&str, &str)>; 18] = [
         Some(("newTab", "New tab")),
         Some(("isolatedTab", "New isolated tab")),
         Some(("reopenTab", "Reopen closed tab")),
+        Some(("duplicateTab", "Duplicate tab")),
         None,
         Some(("bookmark", "Bookmark this page")),
         Some(("bookmarks", "Bookmarks")),
@@ -3558,6 +3584,45 @@ mod native {
                 palette.contrast.then_some((palette.ink, line)),
                 palette.shell,
             );
+        }
+
+        // Downloads saving: a ring around the address box fills from the left as far
+        // as they have got together (all round, fainter, while a size is not known).
+        if let Some(done) = DOWNLOAD.get() {
+            let inset = s(3.0);
+            let (reach, strength) = if done == u16::MAX {
+                (layout.pill.right + inset, 30)
+            } else {
+                let span = layout.pill.right - layout.pill.left + 2 * inset;
+                (
+                    layout.pill.left - inset + (span * i32::from(done) / 1000).max(s(12.0)),
+                    60,
+                )
+            };
+            let saved = SaveDC(dc);
+            IntersectClipRect(
+                dc,
+                layout.pill.left - inset,
+                layout.pill.top - inset,
+                reach,
+                layout.pill.bottom + inset,
+            );
+            let border = if ui.focused {
+                (mix(palette.ink, palette.stroke(), 65), line)
+            } else {
+                (palette.panel, 0)
+            };
+            ringed(
+                ui,
+                dc,
+                layout.pill,
+                inset,
+                mix(palette.ink, palette.shell, strength),
+                palette.panel,
+                border,
+                palette.shell,
+            );
+            let _ = RestoreDC(dc, saved);
         }
 
         if let Some(label) = zoom_label(ui) {

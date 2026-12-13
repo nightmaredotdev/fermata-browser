@@ -37,8 +37,12 @@ pub const FREEZE_TIMER: usize = 11;
 pub const COPY_TIMER: usize = 12;
 pub const RECOVERY_TIMER: usize = 13;
 pub const DOWNLOAD_POLL_TIMER: usize = 14;
+/// Looks again at a page back from full screen, held hidden (see `browser::check_held`).
+pub const HELD_TIMER: usize = 15;
 /// Each tab's sound-stop timer: this plus the tab's id (see `browser::audio_changed`).
 pub const QUIET_TIMERS: usize = 1 << 16;
+/// Each sleeping tab's last-call timer for its page to close (see `browser::sleep_view`).
+pub const SLEEP_TIMERS: usize = 1 << 20;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -447,6 +451,8 @@ unsafe extern "system" fn window_proc(
             crate::split::release();
             return LRESULT(0);
         }
+        // Leaving for another app: kept sign-ins are saved (see `keep::save_soon`).
+        WM_ACTIVATEAPP if wparam.0 == 0 => crate::keep::save_soon(),
         WM_SETFOCUS => {
             // Activating the window (Alt+Tab, taskbar) focuses the bare window; focus
             // moves on to the page or the address box once activation is done.
@@ -487,6 +493,8 @@ unsafe extern "system" fn window_proc(
                 COPY_TIMER => crate::privacy::collect_copy(),
                 RECOVERY_TIMER => crate::recovery::write(),
                 DOWNLOAD_POLL_TIMER => crate::privacy::check_downloads(),
+                HELD_TIMER => browser::check_held(),
+                id if id >= SLEEP_TIMERS => browser::slept((id - SLEEP_TIMERS) as u64),
                 id if id >= QUIET_TIMERS => browser::quiet_timer((id - QUIET_TIMERS) as u64),
                 _ => {}
             }

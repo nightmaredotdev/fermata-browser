@@ -26,6 +26,7 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Mute / unmute the tab | `Ctrl+Alt+M` |
 | Show / hide the notes | `Ctrl+Alt+N`; `Escape` hides them |
 | Reopen the last closed tab (up to 10, kept only in memory); after a crash, before any tab is closed, the tabs from last time | `Ctrl+Shift+T` |
+| Duplicate the tab: its page again in a new tab beside it (an isolated tab's copy stays in its isolation) | `Ctrl+Shift+K` |
 | Fill a login from KeePassXC (press again for the site's next login) | `Ctrl+Shift+L` |
 | Open the page's developer tools in their own window | `F12` |
 | Zoom the page in / out / back to 100% | `Ctrl+plus` / `Ctrl+minus` / `Ctrl+0` |
@@ -126,7 +127,9 @@ mix (a 2×2 grid, four in a row, one large page beside two small ones).
   ("45% of 120.3 MB"); `Enter` or a click on it offers to cancel it. A failed one
   says why ("Failed: connection lost"). While saving, the file is named
   `name.part`, and gets its name once complete, so an unfinished file is never taken
-  for the real one. Closing the tab that started a download does not stop it. In any of these lists, `Shift+Delete` removes
+  for the real one. While any download saves, a ring around the address box fills
+  from the left as far as they have got together (all round, fainter, while a size is
+  not known). Closing the tab that started a download does not stop it. In any of these lists, `Shift+Delete` removes
   the marked entry: a bookmark is deleted, a download's file stays where it is.
 - Closing Fermata while downloads are saving asks first, since closing cancels them.
 - **After a crash** (or Windows restarting with Fermata open), the next start says how
@@ -253,8 +256,9 @@ reads the page's state once a second; it reads nothing otherwise.
   it; no tab is added. `Escape`, a click on the dimmed page or a middle-click on the
   panel's strip closes it; **double-click the strip** to keep the page as a tab next
   to the one it came from. Switching tabs closes it too. One preview at a time.
-  A video in it going full screen stays a preview: the page covers the screen, and
-  `Escape` returns to the panel (a second `Escape` closes it).
+  A video in it going full screen fills the panel, as one in picture-in-picture fills
+  its window; `Escape` leaves full screen (a second `Escape` closes the preview), and
+  keeping the page as a tab leaves it too.
 - **Back and forward** also work with the mouse's side buttons. A tab that slept
   remembers the pages it went through (up to 50), so going back still works after
   it wakes.
@@ -262,7 +266,9 @@ reads the page's state once a second; it reads nothing otherwise.
   click) open as an active tab next to the page that opened it, still connected to
   it, and close themselves when done. Both stay awake while the popup is open.
 - **Fullscreen** (a video's fullscreen button) hides the top bar and fills the screen;
-  `Escape` or the page's own button leaves it, as does switching tabs.
+  `Escape` or the page's own button leaves it, as does switching tabs. In a link
+  preview or picture-in-picture, the video fills just that panel or window, and
+  leaves full screen when the page comes back as a tab.
 - **Ctrl+scroll** over a page zooms it. Any zoom other than 100% shows at the end of
   the address box. Each tab keeps its own zoom, even after it sleeps, until Fermata closes.
 - **Drag a tab onto a page** to split: a see-through preview shows the half it will
@@ -283,7 +289,7 @@ reads the page's state once a second; it reads nothing otherwise.
 - **Drag** the top bar to move the window.
 - **Settings icon** opens the menu. At the top, **Shortcuts** lists every action with
   its key, for when the key is not known: new tab, new isolated tab, reopen closed
-  tab; bookmark this page, the bookmarks, history and downloads lists; find in page,
+  tab, duplicate tab; bookmark this page, the bookmarks, history and downloads lists; find in page,
   copy page address, picture-in-picture, mute, notes, fill a login from KeePassXC and
   developer tools. Then **Keep this site signed in**, **Turn off blocking on this
   site** (while uBlock Origin Lite runs) and, after strict HTTPS refused the page,
@@ -364,6 +370,7 @@ Shortcuts have no Settings control. Edit the `shortcuts` section of
   "nextTab": "Ctrl+Tab",
   "previousTab": "Ctrl+Shift+Tab",
   "reopenTab": "Ctrl+Shift+T",
+  "duplicateTab": "Ctrl+Shift+K",
   "customize": "Ctrl+,",
   "fillLogin": "Ctrl+Shift+L",
   "devTools": "F12",

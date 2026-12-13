@@ -280,8 +280,7 @@ pub fn before_first_page(core: &ICoreWebView2, then: impl FnOnce() + 'static) {
             Ok(())
         }));
     let path = HSTRING::from(folder().as_os_str());
-    if let Err(error) = unsafe { profile.AddBrowserExtension(&path, &handler) } {
-        eprintln!("Fermata could not load uBlock Origin Lite: {error}");
+    if unsafe { profile.AddBrowserExtension(&path, &handler) }.is_err() {
         run(&then);
     }
 }

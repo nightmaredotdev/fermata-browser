@@ -292,7 +292,9 @@ unsafe extern "system" fn front_changed(
     let Some(hwnd) = hwnd() else {
         return;
     };
-    if front != hwnd {
+    // Fermata's own window coming to the front is not a game, and the window is above
+    // it anyway; raising it then holds up the engine moving the keyboard into the page.
+    if front != hwnd && front != window::hwnd() {
         raise(hwnd);
         SetTimer(Some(hwnd), RAISE_TIMER, RAISE_AGAIN_MS, None);
     }

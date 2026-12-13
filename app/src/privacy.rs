@@ -1160,6 +1160,8 @@ pub fn check_hidden(core: &ICoreWebView2, tab: u64) {
 /// user scrolls, clicks or presses a key. It runs in Fermata's isolated world, out of
 /// the page's sight.
 pub fn restore_scroll(core: &ICoreWebView2, x: f64, y: f64) {
+    // Whole pixels: formatting fractions would add kilobytes to the exe.
+    let (x, y) = (x.round() as i64, y.round() as i64);
     let expression = format!(
         "(()=>{{const x={x},y={y},S=['wheel','keydown','pointerdown','touchstart'];let n=0,t;\
          const stop=()=>{{clearInterval(t);for(const e of S)removeEventListener(e,stop,true)}};\
@@ -1167,6 +1169,31 @@ pub fn restore_scroll(core: &ICoreWebView2, x: f64, y: f64) {
          t=setInterval(()=>{{if(++n>=12||(Math.abs(scrollY-y)<2&&Math.abs(scrollX-x)<2))stop();\
          else scrollTo(x,y)}},250)}})()"
     );
+    run_unmarked(core, expression);
+}
+
+/// Sets the page's video or audio to `at` seconds once it has loaded that far (pages
+/// make their players late, and may set them back to the start), paused if it was, for
+/// up to 20 seconds or until the user clicks or types.
+pub fn return_media_to(core: &ICoreWebView2, at: f64, paused: bool) {
+    // Whole seconds, for the same reason as in `restore_scroll`.
+    let at = at.floor() as i64;
+    let expression = format!(
+        "(()=>{{const at={at},P={paused},S=['keydown','pointerdown'];let n=0,set=0,ok=0,t;\
+         const stop=()=>{{clearInterval(t);for(const e of S)removeEventListener(e,stop,true)}};\
+         for(const e of S)addEventListener(e,stop,true);\
+         t=setInterval(()=>{{if(++n>80)return stop();\
+         const m=[...document.querySelectorAll('video,audio')].find(m=>m.duration>at);if(!m)return;\
+         if(m.currentTime<at-3||(P&&!m.paused)){{ok=0;if(set++>=5)return stop();\
+         if(m.currentTime<at-3)m.currentTime=at;if(P)m.pause()}}\
+         else if(++ok>=8)stop()}},250)}})()"
+    );
+    run_unmarked(core, expression);
+}
+
+/// Runs `expression` in the page's main frame, in a world of Fermata's own (the page
+/// does not see it).
+fn run_unmarked(core: &ICoreWebView2, expression: String) {
     devtools(
         core,
         "Page.getFrameTree",
@@ -1556,9 +1583,9 @@ fn sweep(core: &ICoreWebView2) {
             )
         }
     })();
-    if let Err(error) = result {
-        eprintln!("Fermata could not delete cookies of closed sites: {error}");
-    }
+    // Fermata has no console to report a failure on (and the code to print one would
+    // cost kilobytes); what failed is simply left out.
+    let _ = result;
 }
 
 /// What sites are told the browser is. WebView2 adds its own brand ("Microsoft Edge
@@ -2203,6 +2230,8 @@ pub fn check_downloads() {
         let mut saving = saving.borrow_mut();
         let mut ended = Vec::new();
         let mut index = 0;
+        // All of them together, for the toolbar's line (`None` once a size is unknown).
+        let mut together = Some((0, 0));
         while index < saving.len() {
             let download = &saving[index];
             let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
@@ -2214,6 +2243,9 @@ pub fn check_downloads() {
             }
             if state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
                 crate::lists::download_progress(&download.path, received, total);
+                together = together
+                    .filter(|_| total > 0)
+                    .map(|(all_received, all_total)| (all_received + received, all_total + total));
                 index += 1;
             } else {
                 ended.push((saving.remove(index), state));
@@ -2222,6 +2254,10 @@ pub fn check_downloads() {
         if saving.is_empty() {
             crate::window::kill_timer(crate::window::DOWNLOAD_POLL_TIMER);
         }
+        crate::toolbar::set_download(
+            (!saving.is_empty())
+                .then(|| together.map_or(-1.0, |(received, total)| received as f64 / total as f64)),
+        );
         ended
     });
     for (download, state) in ended {
@@ -2395,6 +2431,29 @@ fn permission_name(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static str> {
 /// Runs a script in a page without waiting for its result. Not with `ExecuteScript`:
 /// WebView2 runs those as if the user had acted on the page, which would let it start
 /// sound and open pop-ups on its own after every load.
+/// Whether the page in `controller` shows something full screen.
+fn page_fullscreen(controller: &ICoreWebView2Controller) -> bool {
+    let mut on = BOOL::default();
+    unsafe {
+        controller
+            .CoreWebView2()
+            .and_then(|core| core.ContainsFullScreenElement(&mut on))
+    }
+    .is_ok_and(|()| on.as_bool())
+}
+
+/// Takes the page out of full screen, if it is (a previewed page kept as a tab, or one
+/// back from picture-in-picture, which filled their panel or window). Returns whether
+/// it was.
+pub fn leave_page_fullscreen(core: &ICoreWebView2) -> bool {
+    let mut on = BOOL::default();
+    let full = unsafe { core.ContainsFullScreenElement(&mut on) }.is_ok_and(|()| on.as_bool());
+    if full {
+        run_script(core, "document.exitFullscreen?.()");
+    }
+    full
+}
+
 pub fn run_script(core: &ICoreWebView2, script: &str) {
     let params = serde_json::json!({ "expression": script, "userGesture": false });
     devtools(core, "Runtime.evaluate", params, |_, _| {});
@@ -2666,7 +2725,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 args.VirtualKey(&mut key)?;
                 if key == 0x1B
                     && browser::glance_tab() == Some(tab)
-                    && !browser::is_fullscreen(tab)
+                    && !sender.as_ref().is_some_and(page_fullscreen)
                     && held_modifiers() == 0
                 {
                     // Escape closes the link preview (in full screen, the page leaves
@@ -2929,9 +2988,7 @@ pub fn apply_optional_protections(core: &ICoreWebView2, ad_tracker_blocking: boo
             })
         }
     })();
-    if let Err(error) = result {
-        eprintln!("Fermata could not update tracking prevention: {error}");
-    }
+    let _ = result;
 }
 
 #[cfg(test)]

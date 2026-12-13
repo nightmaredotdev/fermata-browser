@@ -52,6 +52,8 @@ pub enum Action {
     /// A new tab with its own cookie jar, like a private window.
     NewIsolatedTab,
     ReopenTab,
+    /// Opens the page of a tab (the active one if `None`) again in a new tab beside it.
+    Duplicate(Option<u64>),
     /// Reopens the tabs a crash left (see `recovery`).
     ReopenLeft,
     Activate(u64),
@@ -187,6 +189,7 @@ pub fn shortcut(name: &str, from: Option<u64>) {
             | "downloads"
             | "notes"
             | "reopenTab"
+            | "duplicateTab"
     );
     if in_pip.is_some() && main_window {
         window::bring_to_front();
@@ -216,6 +219,7 @@ pub fn shortcut(name: &str, from: Option<u64>) {
         "nextTab" => Action::Cycle(1),
         "previousTab" => Action::Cycle(-1),
         "reopenTab" => Action::ReopenTab,
+        "duplicateTab" => Action::Duplicate(floating),
         "fillLogin" => return crate::keepass::fill(floating),
         "devTools" => return open_dev_tools(floating),
         "leaveSplit" => Action::LeaveSplit(None),
@@ -244,6 +248,7 @@ fn perform_inner(action: Action) -> Result<(), String> {
             toolbar::refresh();
             toolbar::focus_address();
         }
+        Action::Duplicate(from) => duplicate(from)?,
         Action::ReopenTab => {
             match state::with(|browser| browser.closed.pop()).flatten() {
                 Some(url) => {
@@ -596,11 +601,6 @@ fn toggle_overlay() {
     }
 }
 
-/// Whether the tab's page is showing something full screen.
-pub fn is_fullscreen(id: u64) -> bool {
-    state::with(|browser| browser.fullscreen == Some(id)).unwrap_or(false)
-}
-
 pub fn glance_tab() -> Option<u64> {
     state::with(|browser| browser.glance).flatten()
 }
@@ -802,6 +802,8 @@ fn bring_back(id: u64) {
                 tab.shown = false;
             }
         });
+        // Here by other ways than showing it (see `activate`), it just leaves full screen.
+        privacy::leave_page_fullscreen(&view.core);
         privacy::check_hidden(&view.core, id);
     }
     pip::close();
@@ -922,6 +924,33 @@ fn reopen_left() -> Result<(), String> {
         close_tab(id, false);
     }
     toolbar::refresh();
+    Ok(())
+}
+
+/// Opens a tab's page again in a new active tab beside it, in the same cookie jar (an
+/// isolated tab's copy shares its isolation). An empty tab gives a new empty tab.
+fn duplicate(from: Option<u64>) -> Result<(), String> {
+    let source = state::with(|browser| {
+        let tab = match from {
+            Some(id) => browser.tabs.iter().find(|tab| tab.id == id),
+            None => browser.active(),
+        }?;
+        Some((tab.id, tab.url.clone()))
+    })
+    .flatten();
+    let Some((source, url)) = source else {
+        return Ok(());
+    };
+    let id = open_tab(&url, Some(source))?;
+    // Placed and jarred as if opened from it, but not tied to it like a popup.
+    state::with(|browser| {
+        if let Some(tab) = browser.tab(id) {
+            tab.opener = None;
+        }
+    });
+    if url == HOME_URL {
+        toolbar::focus_address();
+    }
     Ok(())
 }
 
@@ -2021,6 +2050,57 @@ fn view_created(
     after_change();
 }
 
+thread_local! {
+    /// A page in picture-in-picture or a link preview, full screen, on its way back as a
+    /// tab: since when, and whether it is ready to come.
+    static HELD: std::cell::Cell<Option<(u64, Instant, bool)>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long at most a page waits to leave full screen before coming back as a tab.
+const HELD_MAX: Duration = Duration::from_secs(2);
+
+fn held() -> Option<u64> {
+    HELD.get().map(|(id, _, _)| id)
+}
+
+/// Looks again at the page on its way back: it comes as a tab once nothing in it is
+/// full screen and no video covers it (pages lay their player out again a moment after
+/// leaving full screen, and only while they show, so it waits where it is), or after
+/// `HELD_MAX`.
+pub fn check_held() {
+    window::kill_timer(window::HELD_TIMER);
+    let Some((id, since, ready)) = HELD.get() else {
+        return;
+    };
+    let view = state::with(|browser| browser.tab(id).and_then(|tab| tab.live_view())).flatten();
+    let Some(view) = view.filter(|_| !ready && since.elapsed() < HELD_MAX) else {
+        HELD.set(None);
+        let _ = activate_now(id);
+        after_change();
+        return;
+    };
+    const COVERED: &str = "!!document.fullscreenElement||[...document.querySelectorAll('video')]\
+        .some(v=>{const r=v.getBoundingClientRect();return r.width>=innerWidth-2&&r.height>=innerHeight-2})";
+    let ask = serde_json::json!({ "expression": COVERED, "returnByValue": true });
+    privacy::devtools(&view.core, "Runtime.evaluate", ask, move |_, reply| {
+        if HELD.get().is_none_or(|(held, _, _)| held != id) {
+            return;
+        }
+        if !reply.is_some_and(|reply| reply["result"]["value"] == true) {
+            HELD.set(Some((id, since, true)));
+        }
+        // On, from the window's own messages rather than inside the page's reply.
+        window::set_timer(
+            window::HELD_TIMER,
+            if HELD.get().is_some_and(|held| held.2) {
+                1
+            } else {
+                50
+            },
+        );
+    });
+}
+
 /// Shows the active tab's view (and the rest of its split) and hides and pauses the
 /// others. A fullscreen page hides its partner. Hidden views of empty background tabs
 /// (left from typing) are dropped.
@@ -2274,6 +2354,26 @@ fn close_tab(id: u64, remember: bool) {
 }
 
 fn activate(id: u64) -> Result<(), String> {
+    // A full-screen page in picture-in-picture or a preview leaves full screen where it
+    // is first, then comes (see `check_held`), so it never shows filling the tab.
+    if held() == Some(id) {
+        return Ok(());
+    }
+    let floating = state::with(|browser| {
+        (browser.pip == Some(id) || browser.glance == Some(id))
+            .then(|| browser.tab(id).and_then(|tab| tab.live_view()))
+            .flatten()
+    })
+    .flatten();
+    if floating.is_some_and(|view| privacy::leave_page_fullscreen(&view.core)) {
+        HELD.set(Some((id, Instant::now(), false)));
+        window::set_timer(window::HELD_TIMER, 50);
+        return Ok(());
+    }
+    activate_now(id)
+}
+
+fn activate_now(id: u64) -> Result<(), String> {
     // Showing the tab in the picture-in-picture window brings it back; showing the
     // previewed one keeps it, and showing any other closes the preview.
     bring_back(id);
@@ -2614,14 +2714,70 @@ fn sleep_pass() -> bool {
     })
     .unwrap_or_default();
 
-    for (id, view) in &views {
+    let slept = !views.is_empty();
+    for (id, view) in views {
         // The page may have moved on from the address the tab last recorded.
         if let Some(url) = privacy::source(&view.core) {
-            address_changed(*id, &url);
+            address_changed(id, &url);
         }
-        close_view(view);
+        sleep_view(id, view);
     }
-    !views.is_empty()
+    slept
+}
+
+thread_local! {
+    /// Views of tabs gone to sleep, waiting for their page to say where its video was.
+    static SLEEPING: RefCell<Vec<(u64, View)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Closes a sleeping tab's view once its page has said where its video or audio had
+/// got to (kept in `media` for when it wakes, see `page_loaded`), or after two seconds
+/// if it does not answer.
+fn sleep_view(id: u64, view: View) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows::core::Interface;
+    // A frozen page answers nothing.
+    if let Ok(core) = view.core.cast::<ICoreWebView2_3>() {
+        unsafe {
+            let _ = core.Resume();
+        }
+    }
+    let address = privacy::source(&view.core).map(|url| url.to_string());
+    let core = view.core.clone();
+    SLEEPING.with(|sleeping| sleeping.borrow_mut().push((id, view)));
+    window::set_timer(window::SLEEP_TIMERS + id as usize, 2000);
+    privacy::now_playing(&core, id, false, move |now| {
+        let at = now.and_then(|now| {
+            let (at, length) = (now.position?, now.duration?);
+            // Not worth it near either end (or for a live stream, with no length).
+            (at > 5.0 && length - at > 5.0).then_some((at, !now.playing))
+        });
+        if let Some(((at, paused), address)) = at.zip(address) {
+            state::with(|browser| {
+                if let Some(tab) = browser.tab(id).filter(|tab| !tab.has_view()) {
+                    tab.media = Some((address, at, paused));
+                }
+            });
+        }
+        // Not from inside the view's own reply, which cannot close it.
+        window::set_timer(window::SLEEP_TIMERS + id as usize, 1);
+    });
+}
+
+/// A sleeping tab's view closes (see `sleep_view`).
+pub fn slept(id: u64) {
+    window::kill_timer(window::SLEEP_TIMERS + id as usize);
+    let views = SLEEPING.with(|sleeping| {
+        let mut sleeping = sleeping.borrow_mut();
+        let (done, left) = std::mem::take(&mut *sleeping)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(tab, _)| *tab == id);
+        *sleeping = left;
+        done
+    });
+    for (_, view) in views {
+        close_view(&view);
+    }
 }
 
 /// What a hidden tab's page answered (see `privacy::check_hidden`): whether it holds
@@ -2646,12 +2802,23 @@ pub fn hidden(id: u64, typed: bool, scroll: Option<(String, f64, f64)>) {
 }
 
 /// A tab's page finished loading. A page woken from sleep scrolls back to where it was
-/// left, if it is still the same address.
+/// left, and its video goes on from where it was, if it is still the same address.
 pub fn page_loaded(id: u64, core: &ICoreWebView2) {
-    let restore = state::with(|browser| browser.tab(id)?.restore.take()).flatten();
+    let (restore, media) = state::with(|browser| {
+        let tab = browser.tab(id)?;
+        Some((tab.restore.take(), tab.media.take()))
+    })
+    .flatten()
+    .unwrap_or_default();
+    let here = privacy::source(core).map(|url| url.to_string());
     if let Some((address, x, y)) = restore {
-        if privacy::source(core).is_some_and(|url| url.as_str() == address) {
+        if here.as_deref() == Some(address.as_str()) {
             privacy::restore_scroll(core, x, y);
+        }
+    }
+    if let Some((address, at, paused)) = media {
+        if here.as_deref() == Some(address.as_str()) {
+            privacy::return_media_to(core, at, paused);
         }
     }
 }
@@ -2782,14 +2949,12 @@ pub fn window_moved() {
 /// Shows a page's fullscreen element, such as a video, over the whole screen, or
 /// restores the window when the page leaves fullscreen.
 pub fn set_fullscreen(id: u64, on: bool) {
-    // A previewed page stays a preview, covering the window (see `glance`).
-    let glanced = glance_tab() == Some(id);
+    // A previewed page, or the one in picture-in-picture, fills its own panel or
+    // window, as neither is the active tab.
     let changed = state::with(|browser| {
         let active = browser.active().is_some_and(|tab| tab.id == id);
         let paired = browser.shown_split().is_some_and(|split| split.has(id));
-        if on && glanced {
-            browser.fullscreen = Some(id);
-        } else if on && (active || paired) {
+        if on && (active || paired) {
             // A page of a split going fullscreen becomes the active tab.
             for tab in &mut browser.tabs {
                 tab.active = tab.id == id;
@@ -2808,9 +2973,6 @@ pub fn set_fullscreen(id: u64, on: bool) {
     }
     window::set_fullscreen(on);
     toolbar::set_visible(!on);
-    if glanced {
-        glance::set_full(on);
-    }
     resize_views();
     sync_views();
     toolbar::refresh();

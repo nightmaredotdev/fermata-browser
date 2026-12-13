@@ -6,7 +6,7 @@
 //! Two windows, both owned by the main window so they move and minimize with it: a
 //! see-through dark backdrop over the page area, and the panel above it holding the
 //! page's view under a strip like the active tab's. A previewed page going full screen
-//! stays a preview: the panel covers the whole window, without its strip, until it
+//! fills the panel, as one in picture-in-picture fills its window; kept as a tab, it
 //! leaves full screen.
 
 use crate::{
@@ -34,15 +34,6 @@ const DIM: u8 = 150;
 thread_local! {
     static BACKDROP: Cell<isize> = const { Cell::new(0) };
     static WINDOW: Cell<isize> = const { Cell::new(0) };
-    /// The previewed page is full screen.
-    static FULL: Cell<bool> = const { Cell::new(false) };
-}
-
-/// The previewed page entered or left full screen.
-pub fn set_full(on: bool) {
-    FULL.set(on);
-    place();
-    repaint();
 }
 
 fn handle(cell: &'static std::thread::LocalKey<Cell<isize>>) -> Option<HWND> {
@@ -134,7 +125,6 @@ type WindowProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESUL
 /// Closes both windows. The tab itself is closed or kept by `browser`.
 pub fn close() {
     let (panel, backdrop) = (hwnd(), handle(&BACKDROP));
-    FULL.set(false);
     WINDOW.set(0);
     BACKDROP.set(0);
     unsafe {
@@ -152,12 +142,7 @@ pub fn place() {
     let (Some(panel), Some(backdrop)) = (hwnd(), handle(&BACKDROP)) else {
         return;
     };
-    let full = FULL.get();
-    let area = if full {
-        window::client_rect()
-    } else {
-        split::page_area()
-    };
+    let area = split::page_area();
     let mut origin = POINT {
         x: area.left,
         y: area.top,
@@ -166,14 +151,10 @@ pub fn place() {
         let _ = ClientToScreen(window::hwnd(), &mut origin);
     }
     let (width, height) = (area.right - area.left, area.bottom - area.top);
-    let (side, above) = if full {
-        (0, 0)
-    } else {
-        (
-            (width * 6 / 100).max(scaled(16)),
-            (height * 4 / 100).max(scaled(12)),
-        )
-    };
+    let (side, above) = (
+        (width * 6 / 100).max(scaled(16)),
+        (height * 4 / 100).max(scaled(12)),
+    );
     let flags = SWP_NOZORDER | SWP_NOACTIVATE;
     unsafe {
         let _ = SetWindowPos(backdrop, None, origin.x, origin.y, width, height, flags);
@@ -197,9 +178,6 @@ pub fn page_rect() -> RECT {
     let mut rect = RECT::default();
     unsafe {
         let _ = GetClientRect(hwnd, &mut rect);
-    }
-    if FULL.get() {
-        return rect;
     }
     RECT {
         left: rect.left + scaled(EDGE),
@@ -265,8 +243,7 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let in_strip =
-        || !FULL.get() && ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32 <= scaled(STRIP);
+    let in_strip = || ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32 <= scaled(STRIP);
     match message {
         WM_LBUTTONDBLCLK if in_strip() => {
             if let Some(id) = browser::glance_tab() {
