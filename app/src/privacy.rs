@@ -2592,8 +2592,13 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                 }
                 let mut key = 0;
                 args.VirtualKey(&mut key)?;
-                if key == 0x1B && browser::glance_tab() == Some(tab) && held_modifiers() == 0 {
-                    // Escape closes the link preview.
+                if key == 0x1B
+                    && browser::glance_tab() == Some(tab)
+                    && !browser::is_fullscreen(tab)
+                    && held_modifiers() == 0
+                {
+                    // Escape closes the link preview (in full screen, the page leaves
+                    // full screen first).
                     args.SetHandled(true)?;
                     browser::run(browser::Action::CloseGlance);
                 } else if let Some(forward) = history_key(key) {

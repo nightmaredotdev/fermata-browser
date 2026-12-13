@@ -117,8 +117,8 @@ abandoned profiles are removed before a later session starts.
 - "Block ads, trackers & third-party cookies" (on by default) turns on Strict
   WebView2 Tracking Prevention, blocks third-party cookies, and blocks ads with
   uBlock Origin Lite: its filter lists (uBlock filters, EasyList, EasyPrivacy, Peter
-  Lowe's list and the badware and malware-site lists) also strip YouTube's video
-  ads from the player's data. Fermata downloads one pinned version
+  Lowe's list, the badware and malware-site lists, and the cookie-notice list) also
+  strip YouTube's video ads from the player's data. Fermata downloads one pinned version
   from the official `uBlockOrigin/uBOL-home` GitHub release with Windows' own
   `curl.exe`, refuses it unless its SHA-256 matches the one built into Fermata, and
   unpacks it. Its rules run inside the engine; its script wakes only to set them up.
@@ -196,9 +196,17 @@ abandoned profiles are removed before a later session starts.
   gets YouTube's own dark-theme cookie (`PREF=f6=40000000`, no identifier) before it
   is drawn, so it opens dark instead of flashing white. It is deleted with every other
   cookie when Fermata closes.
-- Cookie banners are answered with "reject" where a plain reject control exists
-  (a button, or a clickable label inside the banner); "accept or pay" walls are left
-  alone.
+- Cookie banners are answered with "reject" in every tab, isolated ones included.
+  Banners from the common consent services (OneTrust, Cookiebot, Didomi,
+  Usercentrics) are refused through the service's own documented call, the same as
+  its "reject all" or saving with nothing ticked, so a refusal kept in a submenu is
+  reached too; only a banner not yet answered is refused, so a choice made on the
+  site stays. Other banners are answered where a plain reject control exists (a
+  button, or a clickable label inside the banner, in English). "Accept or pay" walls
+  are left alone. While blocking is on, uBlock Origin
+  Lite's "EasyList/uBO – Cookie Notices" list, which Fermata turns on, also hides
+  banners the script does not answer and blocks the scripts behind many of them
+  (not in isolated tabs, where the engine runs no extensions).
 - Going back after a tab slept uses the pages Fermata remembers for that tab, kept in
   memory only and gone when the tab or Fermata closes. For the mouse's back button, a
   one-line listener runs in a separate script world the page cannot see or reach; it

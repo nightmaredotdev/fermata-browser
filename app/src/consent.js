@@ -10,8 +10,8 @@
     }).observe(document, { childList: true });
   };
   const CONTAINERS = '[id*="consent" i],[class*="consent" i],[id*="cookie" i],[class*="cookie" i],[id*="gdpr" i],[class*="gdpr" i],[id*="cmp" i],[class*="cmp" i],[id^="sp_message"],[aria-label*="consent" i],[aria-label*="cookie" i],[aria-label*="privacy" i],[role="dialog"],[aria-modal="true"],#usercentrics-root,#didomi-host,.fc-consent-root';
-  const TOPIC = /cookie|consent|privacy|gdpr|partners|vendors|privacidad|consentimiento/i;
-  const REJECT = /^(reject|decline|refuse|deny|disagree)( all)?( cookies| optional cookies| additional cookies| non-essential cookies| non-required| all non-required)?$|^(i )?do not (consent|accept|agree)$|^(only|use only|allow only|accept only) (strictly )?(necessary|essential|required)( cookies)?$|^(strictly )?(necessary|essential|required) (cookies )?only$|^continue without (accepting|agreeing|consenting)$|^(rechazar|rechazar todo|rechazar todas|rechazar todas las cookies|solo necesarias|solo las necesarias|denegar|no acepto|continuar sin aceptar)$/;
+  const TOPIC = /cookie|consent|privacy|gdpr|partners|vendors/i;
+  const REJECT = /^(reject|decline|refuse|deny|disagree)( all)?( cookies| optional cookies| additional cookies| non-essential cookies| non-required| all non-required)?$|^(i )?do not (consent|accept|agree)$|^(only|use only|allow only|accept only) (strictly )?(necessary|essential|required)( cookies)?$|^(strictly )?(necessary|essential|required) (cookies )?only$|^continue without (accepting|agreeing|consenting)$/;
   const PAID = /subscri|abonn|abbon|pay|€|\$|£/i;
   // Known consent dialogs are hidden from the first frame and rejected while hidden.
   // One without a reject button is shown again after a few seconds.
@@ -143,7 +143,7 @@
   // text is traced back to its button.
   // Code and styles are not page text.
   const CODE = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/;
-  const WORDS = /reject|decline|refuse|deny|disagree|necessary|essential|required|without|consent|rechazar|necesarias|denegar|sin aceptar/i;
+  const WORDS = /reject|decline|refuse|deny|disagree|necessary|essential|required|without|consent/i;
   const watcher = new MutationObserver((records) => {
     if (clicks >= 3) return stopWatching();
     for (const record of records) {
@@ -174,12 +174,63 @@
     watching = false;
     pending.clear();
     watcher.disconnect();
+    // A known dialog still unanswered (its buttons came late, as YouTube's can on a
+    // slow start) is looked at a few more times; nothing runs on other pages.
+    if (!clicks && document.querySelector(KNOWN)) {
+      for (const seconds of [5, 15, 30, 50]) setTimeout(() => check(60), seconds * 1000);
+    }
   };
 
+  // Most banners come from a few consent services, each with its own documented way to
+  // refuse everything (the same as its "reject all", or saving with nothing ticked),
+  // which also covers banners whose refusal sits in a submenu. Only an unanswered
+  // banner is refused, so a choice made on the site stays.
+  const providers = () => {
+    const w = window;
+    try {
+      if (w.OneTrust?.RejectAll && w.OneTrust.IsAlertBoxClosed?.() === false) {
+        w.OneTrust.RejectAll();
+        return true;
+      }
+      if (w.Cookiebot?.submitCustomConsent && w.Cookiebot.hasResponse === false) {
+        w.Cookiebot.submitCustomConsent(false, false, false);
+        return true;
+      }
+      if (w.Didomi?.setUserDisagreeToAll && w.Didomi.shouldConsentBeCollected?.()) {
+        w.Didomi.setUserDisagreeToAll();
+        return true;
+      }
+      if (w.UC_UI?.denyAllConsents && w.UC_UI.isInitialized?.() && w.UC_UI.isConsentRequired?.()) {
+        w.UC_UI.denyAllConsents().then(() => w.UC_UI.closeCMP?.());
+        return true;
+      }
+      // Usercentrics' newer interface answers later; one attempt runs at a time.
+      const uc = w.__ucCmp;
+      if (uc?.denyAllConsents && !ucBusy) {
+        ucBusy = true;
+        Promise.resolve(uc.isInitialized())
+          .then((ready) => ready && uc.isConsentRequired())
+          .then((required) => required &&
+            uc.denyAllConsents().then(() => uc.saveConsents()).then(() => uc.closeCmp()).then(() => {
+              clicks = 3;
+              setTimeout(revealAll, 2000);
+            }))
+          .catch(() => {})
+          .finally(() => { ucBusy = false; });
+      }
+    } catch (e) {}
+    return false;
+  };
+  let ucBusy = false;
+
   // Dialogs stay until answered, so a few checks find them without reacting to every
-  // change on the page: at load, then 1, 3 and 8 seconds later.
+  // change on the page: at load, then 1, 3 and 8 seconds later (and later still for a
+  // known dialog left unanswered, see stopWatching).
   const check = (seconds) => {
-    if (document.body && clicks < 3 && scan(document)) {
+    if (clicks < 3 && providers()) {
+      clicks = 3;
+      setTimeout(revealAll, 2000);
+    } else if (document.body && clicks < 3 && scan(document)) {
       clicks += 1;
       setTimeout(revealAll, 2000);
     } else if (document.body && clicks < 3 && scanButtons()) {

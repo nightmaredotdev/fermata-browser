@@ -262,10 +262,14 @@ pub fn before_first_page(core: &ICoreWebView2, then: impl FnOnce() + 'static) {
             });
             ID.with(|known| *known.borrow_mut() = id);
             // The first page waits for the saved sites too, so one of them opens as chosen.
+            // Without any, the cookie-notice list is turned on behind it.
             let sites = state::with(|browser| browser.config.privacy.unblocked_sites.clone())
                 .unwrap_or_default();
-            if sites.is_empty() || !loaded() {
+            if !loaded() {
                 run(&pending);
+            } else if sites.is_empty() {
+                run(&pending);
+                set_sites(Vec::new(), Box::new(|| {}));
             } else {
                 let pending = pending.clone();
                 set_sites(
@@ -282,10 +286,16 @@ pub fn before_first_page(core: &ICoreWebView2, then: impl FnOnce() + 'static) {
     }
 }
 
-/// Turns Lite's filtering off on each site (`true`), or back to its default. Lite takes
-/// this only from its own pages, as from its popup, so a hidden view opens one of its
-/// files (the licence: a page that runs nothing of its own), sends the same message
-/// its popup does, and closes. `done` runs once Lite answered or anything failed.
+/// Lite's "EasyList/uBO – Cookie Notices" list, off in Lite by default: it hides cookie
+/// banners and blocks the scripts behind many of them. Nothing is accepted or refused;
+/// cookies go when Fermata closes anyway.
+const COOKIE_LIST: &str = "annoyances-cookies";
+
+/// Turns Lite's filtering off on each site (`true`), or back to its default, after
+/// turning on its cookie-notice list if it is not on yet (see `COOKIE_LIST`). Lite takes
+/// this only from its own pages, as from its popup and settings, so a hidden view opens
+/// one of its files (the licence: a page that runs nothing of its own), sends the same
+/// messages they do, and closes. `done` runs once Lite answered or anything failed.
 pub fn set_sites(sites: Vec<(String, bool)>, done: Box<dyn FnOnce()>) {
     let done: Then = Rc::new(RefCell::new(Some(done)));
     let finish = |done: &Then| {
@@ -333,12 +343,17 @@ fn send_sites(
     unsafe {
         let _ = controller.SetIsVisible(false);
     }
-    // Lite's popup messages: level 0 is "no filtering".
+    // Lite's settings message for its lists takes every list to keep on; its popup's
+    // filtering level 0 is "no filtering".
     let orders = serde_json::to_string(sites).unwrap_or_default();
     let script = format!(
-        "(async()=>{{for(const[hostname,off]of {orders}){{const level=off?0:await \
-         chrome.runtime.sendMessage({{what:'getDefaultFilteringMode'}});await \
-         chrome.runtime.sendMessage({{what:'setFilteringMode',hostname,level}})}}}})()"
+        "(async()=>{{const send=(m)=>chrome.runtime.sendMessage(m);\
+         const on=(await send({{what:'getCurrentConfig'}}))?.enabledRulesets;\
+         if(on&&!on.includes('{COOKIE_LIST}'))\
+         await send({{what:'applyRulesets',enabledRulesets:[...on,'{COOKIE_LIST}']}});\
+         for(const[hostname,off]of {orders}){{const level=off?0:await \
+         send({{what:'getDefaultFilteringMode'}});await \
+         send({{what:'setFilteringMode',hostname,level}})}}}})()"
     );
     let done = done.clone();
     let mut token = 0;

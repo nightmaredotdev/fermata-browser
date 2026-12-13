@@ -87,6 +87,10 @@ thread_local! {
     static SEEKING: Cell<Option<f64>> = const { Cell::new(None) };
     /// What the page plays, as last read.
     static NOW: RefCell<Option<NowPlaying>> = const { RefCell::new(None) };
+    /// Overlay mode is on (see `overlay_on`).
+    static OVERLAY: Cell<bool> = const { Cell::new(false) };
+    /// The window lost the focus since overlay mode began: coming back to it ends it.
+    static OVERLAY_LEFT: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn hwnd() -> Option<HWND> {
@@ -162,6 +166,103 @@ pub fn open() -> Option<HWND> {
     }
 }
 
+/// The id of overlay mode's way back, a key combo registered with Windows while on.
+pub const OVERLAY_HOTKEY: i32 = 1;
+/// The window's opacity in overlay mode (0 to 255).
+const OVERLAY_ALPHA: u8 = 166;
+
+pub fn overlay() -> bool {
+    OVERLAY.get()
+}
+
+/// Overlay mode: the window turns see-through and clicks pass through it to what is
+/// below, while it stays on top. Its way back is `key`, registered with Windows so it
+/// works wherever the focus is; the mode starts only if that works, so the window can
+/// never be left unreachable. Switching to the window (Alt+Tab, the taskbar), bringing
+/// the page back and closing it also end it.
+pub fn overlay_on(key: &str) -> Result<(), String> {
+    let Some(hwnd) = hwnd() else {
+        return Err("No page is in picture-in-picture.".into());
+    };
+    let Some((vk, mods)) = crate::customization::parse_shortcut(key) else {
+        return Err("Overlay mode needs a shortcut to end it.".into());
+    };
+    use crate::customization::{MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT as ALT, MOD_CONTROL, MOD_NOREPEAT,
+        MOD_SHIFT as SHIFT, MOD_WIN,
+    };
+    let mut held = MOD_NOREPEAT;
+    for (bit, flag) in [
+        (MOD_CTRL, MOD_CONTROL),
+        (MOD_SHIFT, SHIFT),
+        (MOD_ALT, ALT),
+        (MOD_META, MOD_WIN),
+    ] {
+        if mods & bit != 0 {
+            held |= flag;
+        }
+    }
+    unsafe {
+        if RegisterHotKey(
+            Some(window::hwnd()),
+            OVERLAY_HOTKEY,
+            HOT_KEY_MODIFIERS(held.0),
+            vk,
+        )
+        .is_err()
+        {
+            return Err(format!(
+                "Another app uses {key}, which would end overlay mode, so it stays off."
+            ));
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            style | (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize,
+        );
+        let _ = SetLayeredWindowAttributes(
+            hwnd,
+            windows::Win32::Foundation::COLORREF(0),
+            OVERLAY_ALPHA,
+            LWA_ALPHA,
+        );
+    }
+    OVERLAY.set(true);
+    OVERLAY_LEFT.set(false);
+    Ok(())
+}
+
+/// Ends overlay mode: the window is solid and takes clicks again.
+pub fn overlay_off() {
+    if !OVERLAY.replace(false) {
+        return;
+    }
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(
+            Some(window::hwnd()),
+            OVERLAY_HOTKEY,
+        );
+        if let Some(hwnd) = hwnd() {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_EXSTYLE,
+                style & !((WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize),
+            );
+            let _ = windows::Win32::Graphics::Gdi::RedrawWindow(
+                Some(hwnd),
+                None,
+                None,
+                windows::Win32::Graphics::Gdi::RDW_INVALIDATE
+                    | windows::Win32::Graphics::Gdi::RDW_FRAME
+                    | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN,
+            );
+        }
+    }
+}
+
 /// The window takes its page's title, which Alt+Tab shows.
 fn name_after_page(hwnd: HWND) {
     thread_local! {
@@ -213,6 +314,7 @@ fn raise(hwnd: HWND) {
 
 /// Closes the window, remembering where it was.
 pub fn close() {
+    overlay_off();
     let Some(hwnd) = hwnd() else {
         return;
     };
@@ -508,7 +610,14 @@ unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         // Made active from the keyboard or a click: the keyboard goes to the page.
-        WM_ACTIVATE if (wparam.0 & 0xffff) as u32 != WA_INACTIVE => {
+        WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => {
+            OVERLAY_LEFT.set(OVERLAY.get());
+        }
+        WM_ACTIVATE => {
+            // Switched to from Alt+Tab or the taskbar: wanted to use, not to see through.
+            if OVERLAY.get() && OVERLAY_LEFT.get() {
+                overlay_off();
+            }
             browser::focus_pip();
             return LRESULT(0);
         }

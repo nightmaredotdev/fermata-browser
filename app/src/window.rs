@@ -37,6 +37,8 @@ pub const FREEZE_TIMER: usize = 11;
 pub const COPY_TIMER: usize = 12;
 pub const RECOVERY_TIMER: usize = 13;
 pub const DOWNLOAD_POLL_TIMER: usize = 14;
+/// Each tab's sound-stop timer: this plus the tab's id (see `browser::audio_changed`).
+pub const QUIET_TIMERS: usize = 1 << 16;
 
 const MIN_WIDTH: i32 = 720;
 const MIN_HEIGHT: i32 = 480;
@@ -465,6 +467,10 @@ unsafe extern "system" fn window_proc(
             browser::perform(*action);
             return LRESULT(0);
         }
+        WM_HOTKEY if wparam.0 == crate::pip::OVERLAY_HOTKEY as usize => {
+            crate::pip::overlay_off();
+            return LRESULT(0);
+        }
         WM_TIMER => {
             match wparam.0 {
                 SLEEP_TIMER => browser::sleep_timer(),
@@ -481,6 +487,7 @@ unsafe extern "system" fn window_proc(
                 COPY_TIMER => crate::privacy::collect_copy(),
                 RECOVERY_TIMER => crate::recovery::write(),
                 DOWNLOAD_POLL_TIMER => crate::privacy::check_downloads(),
+                id if id >= QUIET_TIMERS => browser::quiet_timer((id - QUIET_TIMERS) as u64),
                 _ => {}
             }
             return LRESULT(0);

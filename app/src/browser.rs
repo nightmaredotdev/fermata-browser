@@ -198,6 +198,7 @@ pub fn shortcut(name: &str, from: Option<u64>) {
         "isolatedTab" => Action::NewIsolatedTab,
         "closeTab" => floating.map_or(Action::CloseActive, Action::Close),
         "pictureInPicture" => Action::Pip(in_pip),
+        "pipOverlay" => return toggle_overlay(),
         "toggleMute" => Action::ToggleMute(in_pip),
         // Typed in the address box as always; a floating page's matches show in it.
         "find" => {
@@ -577,6 +578,27 @@ fn shown_ids(browser: &Browser) -> Vec<u64> {
 /// A tab's live view, if it has one.
 pub fn view_of(id: u64) -> Option<View> {
     state::with(|browser| browser.tabs.iter().find(|tab| tab.id == id)?.live_view()).flatten()
+}
+
+/// Picture-in-picture's overlay mode on or off (see `pip::overlay_on`).
+fn toggle_overlay() {
+    if pip::overlay() {
+        pip::overlay_off();
+        return;
+    }
+    let key =
+        state::with(|browser| browser.config.shortcuts.pip_overlay.clone()).unwrap_or_default();
+    match pip::overlay_on(&key) {
+        Ok(()) => toolbar::toast(&format!(
+            "Clicks now pass through picture-in-picture; {key} brings it back"
+        )),
+        Err(error) => toolbar::toast(&error),
+    }
+}
+
+/// Whether the tab's page is showing something full screen.
+pub fn is_fullscreen(id: u64) -> bool {
+    state::with(|browser| browser.fullscreen == Some(id)).unwrap_or(false)
 }
 
 pub fn glance_tab() -> Option<u64> {
@@ -1192,8 +1214,30 @@ fn set_efficiency(on: bool) {
     }
 }
 
-/// A page started or stopped playing sound.
+/// How long a page stays marked as playing after its sound stops: the engine reports
+/// every quiet moment of a video, and the tab's sound dot would flicker with them.
+const QUIET_MS: u32 = 3000;
+
+/// A page started or stopped playing sound. A stop counts once the page stays quiet for
+/// `QUIET_MS`, timed by Windows with a timer of the tab's own (see `window::QUIET_TIMERS`).
 pub fn audio_changed(id: u64, playing: bool) {
+    let timer = window::QUIET_TIMERS + id as usize;
+    window::kill_timer(timer);
+    let audible = state::with(|browser| browser.tab(id).is_some_and(|tab| tab.audible));
+    if !playing && audible == Some(true) {
+        window::set_timer(timer, QUIET_MS);
+        return;
+    }
+    sound_changed(id, playing);
+}
+
+/// A tab stayed quiet for `QUIET_MS`.
+pub fn quiet_timer(id: u64) {
+    window::kill_timer(window::QUIET_TIMERS + id as usize);
+    sound_changed(id, false);
+}
+
+fn sound_changed(id: u64, playing: bool) {
     // Sound needs full speed.
     if playing && EFFICIENT.replace(false) {
         set_efficiency(false);
@@ -2731,14 +2775,14 @@ pub fn window_moved() {
 /// Shows a page's fullscreen element, such as a video, over the whole screen, or
 /// restores the window when the page leaves fullscreen.
 pub fn set_fullscreen(id: u64, on: bool) {
-    // A previewed page going fullscreen is kept as a tab; any other closes the preview.
-    if on && glance_tab().is_some() {
-        let _ = activate(id);
-    }
+    // A previewed page stays a preview, covering the window (see `glance`).
+    let glanced = glance_tab() == Some(id);
     let changed = state::with(|browser| {
         let active = browser.active().is_some_and(|tab| tab.id == id);
         let paired = browser.shown_split().is_some_and(|split| split.has(id));
-        if on && (active || paired) {
+        if on && glanced {
+            browser.fullscreen = Some(id);
+        } else if on && (active || paired) {
             // A page of a split going fullscreen becomes the active tab.
             for tab in &mut browser.tabs {
                 tab.active = tab.id == id;
@@ -2757,6 +2801,9 @@ pub fn set_fullscreen(id: u64, on: bool) {
     }
     window::set_fullscreen(on);
     toolbar::set_visible(!on);
+    if glanced {
+        glance::set_full(on);
+    }
     resize_views();
     sync_views();
     toolbar::refresh();

@@ -33,6 +33,7 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Turn that split: side by side ↔ one above the other | `Ctrl+Alt+Shift+Enter` |
 | Take the page out of a split, staying on the split | `Ctrl+Alt+Backspace` |
 | Move the page to picture-in-picture, or bring it back | `Ctrl+Alt+P` |
+| Picture-in-picture overlay: see-through, clicks pass through, or back | `Ctrl+Alt+O` |
 | Open the settings menu | `Ctrl+,` (Ctrl + comma); `Escape` closes it |
 | Leave the address bar | `Escape` (restores the page address) or `Enter` (navigates) |
 | Minimize / maximize / close the window | `Win+↓` / `Win+↑` / `Alt+F4` |
@@ -148,7 +149,8 @@ memory: it is never written to disk and is gone when Fermata closes.
 
 ## Sound
 
-A tab playing sound shows two small bars after its dot, and they are its controls,
+A tab playing sound shows two small bars after its dot (they stay through quiet
+moments, and go after three seconds of silence), and they are its controls,
 on the tab and in the picture-in-picture strip alike:
 
 - **Click the dot** to pause what it plays; the dot shrinks to half its size and the
@@ -201,6 +203,13 @@ window; its borderless or windowed full screen does not.
 - **Double-click the strip** to bring the page back into the tab strip and show it;
   **middle-click the strip** to put it back without showing it. `Alt+F4` on the
   window, or `Ctrl+W` inside the page, closes the tab (`Ctrl+Shift+T` reopens it).
+- **Overlay mode** (`Ctrl+Alt+O` in the page, or **Picture-in-picture overlay** in
+  the Shortcuts menu): the window turns see-through and clicks pass through it to
+  whatever is below, while it stays on top. `Ctrl+Alt+O` ends it from anywhere in
+  Windows, as do switching to the window (`Alt+Tab`, the taskbar) and bringing back or
+  closing the page. While on, Fermata holds that key combo for itself; if another app
+  already holds it, overlay mode does not start, so the window is never left out of
+  reach.
 - **Reaching it from the keyboard:** `Ctrl+Tab` (it is the last row of the list), or
   Windows' `Alt+Tab`, which lists the window under its page's title (as does Fermata's
   taskbar button, which it shares). Either puts the keyboard in the page; `Ctrl+Tab`
@@ -244,6 +253,8 @@ reads the page's state once a second; it reads nothing otherwise.
   it; no tab is added. `Escape`, a click on the dimmed page or a middle-click on the
   panel's strip closes it; **double-click the strip** to keep the page as a tab next
   to the one it came from. Switching tabs closes it too. One preview at a time.
+  A video in it going full screen stays a preview: the page covers the screen, and
+  `Escape` returns to the panel (a second `Escape` closes it).
 - **Back and forward** also work with the mouse's side buttons. A tab that slept
   remembers the pages it went through (up to 50), so going back still works after
   it wakes.
@@ -315,6 +326,7 @@ reads the page's state once a second; it reads nothing otherwise.
 | Pop a page out and show it | — | Double-click its tab |
 | Span a whole edge | — | Drop a tab on the outer edge of the page area |
 | Picture-in-picture / back | `Ctrl+Alt+P` | Drag a tab out of the window / double-click the strip |
+| Picture-in-picture overlay / back | `Ctrl+Alt+O` (from anywhere while on) | — |
 | Swap / turn / leave a split | `Ctrl+Alt+Enter` / `Ctrl+Alt+Shift+Enter` / `Ctrl+Alt+Backspace` | Drop a tab in the middle of a page / onto another page's edge / back on the strip |
 | Resize / close a side | — | Drag the line / to an edge |
 | Reach overflowing tabs | Active tab scrolls into view | Scroll wheel |
@@ -357,6 +369,7 @@ Shortcuts have no Settings control. Edit the `shortcuts` section of
   "devTools": "F12",
   "leaveSplit": "Ctrl+Alt+Backspace",
   "pictureInPicture": "Ctrl+Alt+P",
+  "pipOverlay": "Ctrl+Alt+O",
   "find": "Ctrl+F",
   "history": "Ctrl+H",
   "toggleMute": "Ctrl+Alt+M",

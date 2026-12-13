@@ -144,6 +144,9 @@ pub struct Shortcuts {
     pub leave_split: String,
     /// Moves the active tab to the picture-in-picture window, or brings it back.
     pub picture_in_picture: String,
+    /// Makes the picture-in-picture window see-through and lets clicks pass through it,
+    /// or ends that; while on, it works from anywhere in Windows.
+    pub pip_overlay: String,
     /// Finds in the active page, from the address box.
     pub find: String,
     /// Searches the pages visited since Fermata started, from the address box.
@@ -170,7 +173,7 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     /// UI action names paired with their configured key combos.
-    pub fn actions(&self) -> [(&'static str, &str); 22] {
+    pub fn actions(&self) -> [(&'static str, &str); 23] {
         [
             ("focusAddress", &self.focus_address),
             ("newTab", &self.new_tab),
@@ -183,6 +186,7 @@ impl Shortcuts {
             ("devTools", &self.dev_tools),
             ("leaveSplit", &self.leave_split),
             ("pictureInPicture", &self.picture_in_picture),
+            ("pipOverlay", &self.pip_overlay),
             ("find", &self.find),
             ("history", &self.history),
             ("toggleMute", &self.toggle_mute),
@@ -198,7 +202,7 @@ impl Shortcuts {
     }
 
     /// The same, to change: one place per setting name.
-    fn slots(&mut self) -> [(&'static str, &mut String); 22] {
+    fn slots(&mut self) -> [(&'static str, &mut String); 23] {
         [
             ("focusAddress", &mut self.focus_address),
             ("newTab", &mut self.new_tab),
@@ -211,6 +215,7 @@ impl Shortcuts {
             ("devTools", &mut self.dev_tools),
             ("leaveSplit", &mut self.leave_split),
             ("pictureInPicture", &mut self.picture_in_picture),
+            ("pipOverlay", &mut self.pip_overlay),
             ("find", &mut self.find),
             ("history", &mut self.history),
             ("toggleMute", &mut self.toggle_mute),
@@ -331,6 +336,7 @@ impl Default for Shortcuts {
             dev_tools: "F12".into(),
             leave_split: "Ctrl+Alt+Backspace".into(),
             picture_in_picture: "Ctrl+Alt+P".into(),
+            pip_overlay: "Ctrl+Alt+O".into(),
             find: "Ctrl+F".into(),
             history: "Ctrl+H".into(),
             toggle_mute: "Ctrl+Alt+M".into(),

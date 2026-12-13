@@ -107,7 +107,9 @@ runs each unless noted.
   page load (about 4 ms of work in total on x.com), so banners are refused before they
   are drawn. It then checks four more times (at load and after 1, 3 and 8 seconds) and
   stops. On sites that change pages without loading (Twitch channels),
-  each new page gets the same ten seconds.
+  each new page gets the same ten seconds. A known consent dialog still unanswered
+  then (YouTube's can come late on a slow start) is looked at four more times, up to
+  a minute in; no other page gets these checks.
 - No page preloading.
 - No framework, async runtime, extension host, history database, account service,
   sync worker, telemetry client, recommendation feed or AI runtime.

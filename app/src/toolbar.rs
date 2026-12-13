@@ -2501,7 +2501,7 @@ mod native {
     const ACTION_IDS: usize = 130;
     /// Shortcut names (see `browser::shortcut`) and labels, with `None` between groups.
     /// The first group of page actions needs a web page.
-    const ACTIONS: [Option<(&str, &str)>; 16] = [
+    const ACTIONS: [Option<(&str, &str)>; 17] = [
         Some(("newTab", "New tab")),
         Some(("isolatedTab", "New isolated tab")),
         Some(("reopenTab", "Reopen closed tab")),
@@ -2514,6 +2514,7 @@ mod native {
         Some(("find", "Find in page")),
         Some(("copyLink", "Copy page address")),
         Some(("pictureInPicture", "Picture-in-picture")),
+        Some(("pipOverlay", "Picture-in-picture overlay")),
         Some(("toggleMute", "Mute or unmute tab")),
         Some(("notes", "Notes")),
         Some(("fillLogin", "Fill login from KeePassXC")),
