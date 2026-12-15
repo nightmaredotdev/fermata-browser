@@ -23,7 +23,7 @@ thread_local! {
 }
 
 fn path() -> PathBuf {
-    state::with(|browser| browser.config_dir.join(FILE)).unwrap_or_default()
+    state::config_path(FILE)
 }
 
 fn with<R>(change: impl FnOnce(&mut Vec<(String, String)>) -> R) -> R {

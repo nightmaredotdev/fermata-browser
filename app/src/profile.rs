@@ -50,7 +50,7 @@ pub fn prepare(config: &CustomizationConfig, config_dir: &Path, session_dir: &Pa
             }
         }
     }
-    let block = config.privacy.aggressive_ad_tracker_blocking;
+    let block = config.privacy.block_trackers;
     // 1 blocks third-party cookies, 0 allows them.
     set(
         &mut preferences,

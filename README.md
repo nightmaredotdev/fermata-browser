@@ -31,7 +31,11 @@ Found a bug? Open a GitHub Issue.
 - **No saved passwords.** Fermata never stores passwords or form data; it fills logins
   from [KeePassXC](https://keepassxc.org) (`Ctrl+Shift+L`), the only password manager it
   works with.
-- **No extensions** other than uBlock Origin Lite, which the settings menu turns on.
+- **Extensions only from a folder.** uBlock Origin Lite is built in (the settings menu
+  turns it on); other Chromium extensions can be put, unzipped, in a folder and
+  turned on in the settings menu. There is no extension store
+  and no toolbar button for them, their settings start fresh every run, and not every
+  extension works in WebView2.
 - **No sync, and no history across runs.** History lasts until Fermata closes; only
   bookmarks, settings and sites you choose to keep signed in are saved. After a crash,
   the open tabs can be reopened.

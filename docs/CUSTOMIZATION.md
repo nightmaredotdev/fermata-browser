@@ -24,9 +24,11 @@ flipped when needed. Everything else is fixed.
   their end, and scrolling to a link is instant instead of smooth. Videos, GIFs and
   canvas drawing are not affected.
 - One live-tab limit. Sleep timing, memory-pressure unloading, background pausing, and no page preloading are fixed.
-- One switch for blocking ads, trackers and third-party cookies (on by default). Ads
-  are blocked by uBlock Origin Lite, downloaded once (see PRIVACY.md); about 30 MB
-  of memory once idle. A site it breaks can have blocking turned off from the menu.
+- Three switches, all on by default: blocking ads (uBlock Origin Lite, downloaded once,
+  see PRIVACY.md; about 30 MB of memory once idle), blocking trackers and third-party
+  cookies (the engine's own), and refusing and hiding cookie banners. A site the ad
+  blocking breaks can have it turned off from the menu.
+- Extensions of your own, from a folder (see SHORTCUTS.md).
 - Optional software rendering: pages are drawn by the CPU instead of the GPU, which
   uses less memory but more CPU while scrolling or playing video. Off by default.
 

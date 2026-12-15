@@ -175,8 +175,12 @@ pub struct Browser {
     pub config_dir: PathBuf,
     pub config: CustomizationConfig,
     pub shortcut_keys: Vec<(&'static str, (u32, u8))>,
-    /// Addresses of recently closed tabs, newest last, kept only in memory.
-    pub closed: Vec<String>,
+    /// Addresses of recently closed tabs and where they were on the strip, newest last,
+    /// kept only in memory.
+    pub closed: Vec<(String, usize)>,
+    /// Tabs in the order they were last chosen, latest last: closing the active tab
+    /// goes back to the one before.
+    pub recent: Vec<u64>,
     /// Pages visited since Fermata started (address, title), newest last, each address
     /// once. Kept only in memory, so closing Fermata forgets them.
     pub history: Vec<(String, String)>,
@@ -209,6 +213,7 @@ impl Browser {
             config: CustomizationConfig::default(),
             shortcut_keys: Vec::new(),
             closed: Vec::new(),
+            recent: Vec::new(),
             history: Vec::new(),
             fullscreen: None,
             split: None,
@@ -271,6 +276,11 @@ pub fn init(browser: Browser) {
 /// Takes the state out at exit, so its WebView2 objects are released in order.
 pub fn take() -> Option<Browser> {
     BROWSER.with(|cell| cell.borrow_mut().take())
+}
+
+/// A file or folder in Fermata's settings folder (empty before startup).
+pub fn config_path(name: &str) -> std::path::PathBuf {
+    with(|browser| browser.config_dir.join(name)).unwrap_or_default()
 }
 
 /// Runs `f` on the state. Returns `None` before startup, after exit, or if the state

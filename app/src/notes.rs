@@ -9,7 +9,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WIDTH: i32 = 340;
@@ -17,6 +19,7 @@ const HEIGHT: i32 = 280;
 const MARGIN: i32 = 12;
 const INSET: i32 = 10;
 const EM_SETSEL: u32 = 0x00b1;
+const EM_LINESCROLL: u32 = 0x00b6;
 const ES_MULTILINE: u32 = 0x0004;
 const ES_AUTOVSCROLL: u32 = 0x0040;
 const ES_WANTRETURN: u32 = 0x1000;
@@ -137,7 +140,7 @@ fn create() -> Option<HWND> {
             WINDOW_EX_STYLE(0),
             w!("EDIT"),
             w!(""),
-            // No scroll bar: the wheel and the caret still scroll the text.
+            // No scroll bar: the caret scrolls the text, and the wheel (see `edit_proc`).
             WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN),
             0,
             0,
@@ -242,14 +245,33 @@ unsafe extern "system" fn edit_proc(
                 }
                 return LRESULT(0);
             }
-            // A multi-line edit has no Ctrl+A of its own.
-            if key == u32::from(b'A') && GetKeyState(i32::from(VK_CONTROL.0)) < 0 {
-                SUPPRESS_CHAR.set(true);
-                SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                return LRESULT(0);
+            // A multi-line edit has no Ctrl+A of its own, and Ctrl+Backspace would put
+            // in a box character.
+            if GetKeyState(i32::from(VK_CONTROL.0)) < 0 {
+                if key == u32::from(b'A') {
+                    SUPPRESS_CHAR.set(true);
+                    SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    return LRESULT(0);
+                }
+                if key == u32::from(VK_BACK.0) || key == u32::from(VK_DELETE.0) {
+                    SUPPRESS_CHAR.set(true);
+                    toolbar::delete_word(hwnd, key == u32::from(VK_DELETE.0));
+                    return LRESULT(0);
+                }
             }
         }
         WM_CHAR | WM_SYSCHAR if SUPPRESS_CHAR.replace(false) => return LRESULT(0),
+        // A text box without a scroll bar ignores the wheel: three lines a notch.
+        WM_MOUSEWHEEL => {
+            let notches = i32::from(((wparam.0 >> 16) & 0xffff) as u16 as i16) / 120;
+            SendMessageW(
+                hwnd,
+                EM_LINESCROLL,
+                Some(WPARAM(0)),
+                Some(LPARAM((-3 * notches) as isize)),
+            );
+            return LRESULT(0);
+        }
         _ => {}
     }
     let previous: WNDPROC = std::mem::transmute(EDIT_PROC.get());

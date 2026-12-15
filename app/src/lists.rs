@@ -11,10 +11,9 @@ use crate::browser::{self, Action};
 use crate::{bookmarks, panel, state, toolbar};
 use std::cell::RefCell;
 use url::Url;
-use windows::core::{w, HSTRING};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, SW_SHOWNORMAL,
+    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO,
 };
 
 pub use panel::Kind;
@@ -288,23 +287,11 @@ pub fn open(folder: bool) -> bool {
                 Some(Progress::Saving(..)) => format!("{key}.part"),
                 _ => key.clone(),
             };
-            ShellExecuteW(
-                None,
-                w!("open"),
-                w!("explorer.exe"),
-                &HSTRING::from(format!("/select,\"{file}\"")),
-                None,
-                SW_SHOWNORMAL,
-            )
+            let file = HSTRING::from(format!("/select,\"{file}\""));
+            crate::window::shell_open(w!("explorer.exe"), PCWSTR(file.as_ptr()))
         } else if progress == Some(Progress::Saved) {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                &HSTRING::from(key.as_str()),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            )
+            let key = HSTRING::from(key.as_str());
+            crate::window::shell_open(PCWSTR(key.as_ptr()), PCWSTR::null())
         } else if let Some(Progress::Saving(..)) = progress {
             // Opening one still saving offers to stop it.
             let name = DOWNLOADS.with(|list| {
@@ -335,8 +322,7 @@ pub fn open(folder: bool) -> bool {
             return false;
         }
     };
-    // ShellExecute reports success with a value above 32.
-    if opened.0 as isize <= 32 {
+    if !opened {
         toolbar::toast("Could not open that file; it may have been moved or deleted.");
         return false;
     }

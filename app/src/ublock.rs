@@ -46,11 +46,11 @@ enum Step {
 }
 
 /// A hidden helper process (curl or tar).
-struct Helper(HANDLE);
+pub struct Helper(HANDLE);
 
 impl Helper {
     /// Starts `tool` (in System32) with `arguments`; paths are quoted by the caller.
-    fn start(tool: &str, arguments: &str) -> Option<Helper> {
+    pub fn start(tool: &str, arguments: &str) -> Option<Helper> {
         let file = HSTRING::from(system_tool(tool).as_os_str());
         let parameters = HSTRING::from(arguments);
         let mut info = SHELLEXECUTEINFOW {
@@ -65,7 +65,7 @@ impl Helper {
         (!info.hProcess.is_invalid()).then_some(Helper(info.hProcess))
     }
 
-    fn running(&self) -> bool {
+    pub fn running(&self) -> bool {
         unsafe { WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT }
     }
 }
@@ -87,13 +87,18 @@ thread_local! {
     static ID: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
+/// The engine starts again: its first page loads the extensions again.
+pub fn engine_restarted() {
+    LOADED.with(|loaded| loaded.borrow_mut().clear());
+}
+
 /// Loaded in the main profile, so blocking can be turned off per site.
 pub fn loaded() -> bool {
     ID.with(|id| id.borrow().is_some())
 }
 
 fn root() -> PathBuf {
-    state::with(|browser| browser.config_dir.join("ublock")).unwrap_or_default()
+    state::config_path("ublock")
 }
 
 fn folder() -> PathBuf {
@@ -231,10 +236,6 @@ fn profile_name(core: &ICoreWebView2) -> Option<(ICoreWebView2Profile7, String)>
 /// Runs `then` once the page's profile has uBlock Origin Lite (at once if it is off
 /// or already loaded), so even the first page is filtered.
 pub fn before_first_page(core: &ICoreWebView2, then: impl FnOnce() + 'static) {
-    if !ready() {
-        ID.with(|id| id.borrow_mut().take());
-        return then();
-    }
     let Some((profile, name)) = profile_name(core) else {
         return then();
     };
@@ -242,6 +243,17 @@ pub fn before_first_page(core: &ICoreWebView2, then: impl FnOnce() + 'static) {
         return then();
     }
     LOADED.with(|loaded| loaded.borrow_mut().push(name));
+    // The user's own extensions load first (see `extensions`).
+    let next = profile.clone();
+    crate::extensions::load(&profile, Box::new(move || load_lite(next, Box::new(then))));
+}
+
+/// Loads Lite into `profile`, then runs `then`.
+fn load_lite(profile: ICoreWebView2Profile7, then: Box<dyn FnOnce()>) {
+    if !ready() {
+        ID.with(|id| id.borrow_mut().take());
+        return then();
+    }
     // Shared, so the page opens whether loading answers or fails at once.
     let then: Then = Rc::new(RefCell::new(Some(Box::new(then))));
     let run = |then: &Then| {
@@ -351,11 +363,13 @@ fn send_sites(
             .collect(),
     )
     .to_string();
+    // The cookie-notice list follows the cookie-banner setting.
+    let banners = state::with(|browser| browser.config.privacy.hide_cookie_banners).unwrap_or(true);
     let script = format!(
         "(async()=>{{const send=(m)=>chrome.runtime.sendMessage(m);\
          const on=(await send({{what:'getCurrentConfig'}}))?.enabledRulesets;\
-         if(on&&!on.includes('{COOKIE_LIST}'))\
-         await send({{what:'applyRulesets',enabledRulesets:[...on,'{COOKIE_LIST}']}});\
+         if(on&&on.includes('{COOKIE_LIST}')!=={banners})\
+         await send({{what:'applyRulesets',enabledRulesets:{banners}?[...on,'{COOKIE_LIST}']:on.filter((r)=>r!=='{COOKIE_LIST}')}});\
          for(const[hostname,off]of {orders}){{const level=off?0:await \
          send({{what:'getDefaultFilteringMode'}});await \
          send({{what:'setFilteringMode',hostname,level}})}}}})()"
@@ -397,7 +411,7 @@ fn send_sites(
 }
 
 /// SHA-256 through Windows (BCrypt), as lowercase hex.
-fn sha256_hex(bytes: &[u8]) -> Option<String> {
+pub fn sha256_hex(bytes: &[u8]) -> Option<String> {
     use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
     let mut digest = [0u8; 32];
     let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut digest) };

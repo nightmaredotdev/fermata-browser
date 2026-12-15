@@ -62,6 +62,15 @@ pub fn offer(text: Option<String>) {
     ));
 }
 
+/// At start after an update: the tabs from before, reopened at once (asleep).
+pub fn reopen(text: &str) {
+    let tabs = parse(text);
+    if !tabs.is_empty() {
+        LEFT.with(|left| *left.borrow_mut() = tabs);
+        crate::browser::run(crate::browser::Action::ReopenLeft);
+    }
+}
+
 /// How many tabs from last time wait to be reopened.
 pub fn waiting() -> usize {
     LEFT.with(|left| left.borrow().len())
@@ -79,7 +88,7 @@ pub fn changed() {
 
 /// One line per tab: `*` for the active one (a space otherwise), the address, a tab
 /// and the title.
-fn list(browser: &state::Browser) -> String {
+pub fn list(browser: &state::Browser) -> String {
     let mut text = String::new();
     for tab in &browser.tabs {
         let web = tab.url.starts_with("https://") || tab.url.starts_with("http://");

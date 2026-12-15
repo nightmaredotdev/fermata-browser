@@ -100,7 +100,7 @@ fn origin_site(origin: &str) -> String {
 }
 
 fn path() -> PathBuf {
-    state::with(|browser| browser.config_dir.join(FILE)).unwrap_or_default()
+    state::config_path(FILE)
 }
 
 fn kept_sites() -> Vec<String> {

@@ -190,6 +190,7 @@ pub fn shortcut(name: &str, from: Option<u64>) {
             | "notes"
             | "reopenTab"
             | "duplicateTab"
+            | "pipBack"
     );
     if in_pip.is_some() && main_window {
         window::bring_to_front();
@@ -200,7 +201,20 @@ pub fn shortcut(name: &str, from: Option<u64>) {
         "newTab" => Action::NewTab,
         "isolatedTab" => Action::NewIsolatedTab,
         "closeTab" => floating.map_or(Action::CloseActive, Action::Close),
-        "pictureInPicture" => Action::Pip(in_pip),
+        // From a link preview, the previewed page moves there; from the main window
+        // with a page there, that page comes back.
+        "pictureInPicture" => Action::Pip(floating),
+        // As a middle-click on its strip; from its own page, the main window's page
+        // gets the keyboard.
+        "pipBack" => {
+            if let Some(id) = pip_tab() {
+                return_from_pip(id);
+                if in_pip.is_some() {
+                    run(Action::FocusPage);
+                }
+            }
+            return;
+        }
         "pipOverlay" => return toggle_overlay(),
         "toggleMute" => Action::ToggleMute(in_pip),
         // Typed in the address box as always; a floating page's matches show in it.
@@ -251,8 +265,15 @@ fn perform_inner(action: Action) -> Result<(), String> {
         Action::Duplicate(from) => duplicate(from)?,
         Action::ReopenTab => {
             match state::with(|browser| browser.closed.pop()).flatten() {
-                Some(url) => {
-                    open_tab(&url, None)?;
+                // Back where it was on the strip.
+                Some((url, index)) => {
+                    let id = open_tab(&url, None)?;
+                    state::with(|browser| {
+                        let from = browser.tabs.iter().position(|tab| tab.id == id)?;
+                        let tab = browser.tabs.remove(from);
+                        browser.tabs.insert(index.min(browser.tabs.len()), tab);
+                        Some(())
+                    });
                 }
                 // Before any tab was closed, the tabs from last time, if a crash left some.
                 None if crate::recovery::waiting() > 0 => reopen_left()?,
@@ -691,7 +712,7 @@ pub fn tab_title(id: u64) -> Option<String> {
 /// main window moves on to the tab beside it. A tab without a page, or the only tab,
 /// stays where it is.
 fn picture_in_picture(id: Option<u64>) -> Result<(), String> {
-    let Some(id) = id.or_else(active_id) else {
+    let Some(id) = id.or_else(pip_tab).or_else(active_id) else {
         return Ok(());
     };
     if pip_tab() == Some(id) {
@@ -735,16 +756,20 @@ fn picture_in_picture(id: Option<u64>) -> Result<(), String> {
             browser.split = layout.without(id).filter(|rest| rest.tabs().len() > 1);
         }
         browser.pip = Some(id);
+        let from_glance = browser.glance == Some(id);
+        if from_glance {
+            browser.glance = None;
+        }
         let next = active.then(|| {
             partner
                 .or(opener)
                 .filter(|other| browser.tabs.iter().any(|tab| tab.id == *other))
                 .unwrap_or_else(|| browser.tabs[if index > 0 { index - 1 } else { 1 }].id)
         });
-        Some((next, view))
+        Some((next, view, from_glance))
     })
     .flatten();
-    let Some((next, view)) = moved else {
+    let Some((next, view, from_glance)) = moved else {
         pip::close();
         return Ok(());
     };
@@ -752,6 +777,10 @@ fn picture_in_picture(id: Option<u64>) -> Result<(), String> {
         unsafe {
             let _ = view.controller.SetParentWindow(window);
         }
+    }
+    // Only once its page is out of the preview's panel.
+    if from_glance {
+        glance::close();
     }
     resize_views();
     window::repaint();
@@ -766,8 +795,6 @@ fn picture_in_picture(id: Option<u64>) -> Result<(), String> {
     }
 }
 
-/// Moves the tab in the picture-in-picture window back into the main window, hidden
-/// until it is shown there, and closes the picture-in-picture window.
 /// Puts the picture-in-picture tab back on the strip without showing it (dragged back
 /// over the strip: it was placed, not chosen).
 pub fn return_from_pip(id: u64) {
@@ -779,6 +806,8 @@ pub fn return_from_pip(id: u64) {
     after_change();
 }
 
+/// Moves the tab in the picture-in-picture window back into the main window, hidden
+/// until it is shown there, and closes the picture-in-picture window.
 fn bring_back(id: u64) {
     let view = state::with(|browser| {
         if browser.pip != Some(id) {
@@ -980,6 +1009,7 @@ fn insert_tab(browser: &mut Browser, url: &str, opener: Option<u64>) -> u64 {
     browser.next_id += 1;
     let mut tab = Tab::new(id, url.to_owned(), display_title_from_url(url), true);
     tab.jar = jar_of(browser, opener);
+    browser.recent.push(id);
     let position = opener
         .and_then(|opener| browser.tabs.iter().position(|other| other.id == opener))
         .map_or(browser.tabs.len(), |index| index + 1);
@@ -2275,7 +2305,7 @@ fn close_tab(id: u64, remember: bool) {
             if browser.closed.len() == MAX_CLOSED {
                 browser.closed.remove(0);
             }
-            browser.closed.push(tab.url.clone());
+            browser.closed.push((tab.url.clone(), index));
         }
         for other in &mut browser.tabs {
             if other.opener == Some(tab.id) {
@@ -2298,12 +2328,19 @@ fn close_tab(id: u64, remember: bool) {
         if let Some(layout) = browser.split.take() {
             browser.split = layout.without(tab.id).filter(|rest| rest.tabs().len() > 1);
         }
+        browser.recent.retain(|other| *other != tab.id);
+        // Next comes the split's other page, else the tab chosen before this one, else
+        // the one to the left.
         let next = tab.active.then(|| {
-            let next_index = partner
-                .or(tab.opener)
-                .and_then(|other_id| browser.tabs.iter().position(|other| other.id == other_id))
-                .unwrap_or_else(|| index.saturating_sub(1).min(browser.tabs.len() - 1));
-            browser.tabs[next_index].id
+            let (pip, glance) = (browser.pip, browser.glance);
+            let before = browser.recent.iter().rev().copied().find(|other| {
+                Some(*other) != pip
+                    && Some(*other) != glance
+                    && browser.tabs.iter().any(|tab| tab.id == *other)
+            });
+            partner.or(before).unwrap_or_else(|| {
+                browser.tabs[index.saturating_sub(1).min(browser.tabs.len() - 1)].id
+            })
         });
         let forget = browser.config.privacy.forget_closed_sites;
         // Not through the closing page: it is gone before the cookie list arrives.
@@ -2398,6 +2435,8 @@ fn activate_now(id: u64) -> Result<(), String> {
         tab.active = true;
         tab.unseen = false;
         tab.last_active = now;
+        browser.recent.retain(|other| *other != id);
+        browser.recent.push(id);
         Some(!was_active)
     })
     .flatten()
@@ -3250,6 +3289,7 @@ fn restart_engine() {
         close_view(view);
     }
     engine::stop_now();
+    crate::ublock::engine_restarted();
     wake_shown();
 }
 
@@ -3257,11 +3297,12 @@ fn restart_engine() {
 fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
     let config_dir = state::with(|browser| browser.config_dir.clone()).unwrap_or_default();
     let saved = customization::save(&config_dir, config)?;
-    let (views, blocking_changed, restart, javascript_changed, menu_changed, theme_changed) =
+    let (views, trackers_changed, restart, javascript_changed, menu_changed, theme_changed) =
         state::with(|browser| {
             let old = &browser.config;
             let blocking_changed =
                 browser.blocking() != saved.privacy.aggressive_ad_tracker_blocking;
+            let trackers_changed = old.privacy.block_trackers != saved.privacy.block_trackers;
             // These are read when the engine starts (see profile.rs), so it restarts.
             let restart = old.performance.software_rendering
                 != saved.performance.software_rendering
@@ -3270,6 +3311,11 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 || (saved.privacy.encrypted_dns
                     && old.privacy.fallbacks != saved.privacy.fallbacks)
                 || blocking_changed
+                // The cookie block is read at start; the banner script and Lite's list
+                // are set up with each view.
+                || trackers_changed
+                || old.privacy.hide_cookie_banners != saved.privacy.hide_cookie_banners
+                || old.webpage.extensions_off != saved.webpage.extensions_off
                 // Engine overrides stay for a view's life, so views start again.
                 || old.privacy.resist_fingerprinting != saved.privacy.resist_fingerprinting;
             let javascript_changed = old.webpage.javascript != saved.webpage.javascript;
@@ -3283,7 +3329,7 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 .collect::<Vec<_>>();
             (
                 views,
-                blocking_changed,
+                trackers_changed,
                 restart,
                 javascript_changed,
                 menu_changed,
@@ -3296,11 +3342,8 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
     }
     window::hide_from_capture(saved.privacy.hide_from_capture);
     for view in &views {
-        if blocking_changed {
-            privacy::apply_optional_protections(
-                &view.core,
-                saved.privacy.aggressive_ad_tracker_blocking,
-            );
+        if trackers_changed {
+            privacy::apply_optional_protections(&view.core, saved.privacy.block_trackers);
         }
         if theme_changed {
             privacy::set_color_scheme(&view.core);
@@ -3420,7 +3463,9 @@ pub fn queue_sleeping_tab(url: Url, from: Option<u64>, load: bool) {
 
 /// Tabs only show web pages (and the blank page WebView2 starts popups with).
 pub fn is_allowed_navigation(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https") || url.as_str() == "about:blank"
+    matches!(url.scheme(), "http" | "https")
+        || url.as_str() == "about:blank"
+        || crate::extensions::is_own_page(url)
 }
 
 /// Query parameters that only tie a click to an ad, campaign or profile.

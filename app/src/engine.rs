@@ -191,8 +191,11 @@ fn start() {
         // Sites are asked for US English (Accept-Language, navigator.language), the
         // most common setting, whatever language Windows uses.
         options.set_language("en-US".to_owned());
-        // Only for uBlock Origin Lite, when it is on (see `ublock`).
-        options.set_are_browser_extensions_enabled(crate::ublock::ready());
+        // Only for uBlock Origin Lite, when it is on (see `ublock`), and the user's own
+        // extensions (see `extensions`).
+        options.set_are_browser_extensions_enabled(
+            crate::ublock::ready() || crate::extensions::any_on(),
+        );
     }
     let options: ICoreWebView2EnvironmentOptions = options.into();
     let handler =

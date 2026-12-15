@@ -39,6 +39,8 @@ pub const RECOVERY_TIMER: usize = 13;
 pub const DOWNLOAD_POLL_TIMER: usize = 14;
 /// Looks again at a page back from full screen, held hidden (see `browser::check_held`).
 pub const HELD_TIMER: usize = 15;
+/// Checks on an update being looked for, downloaded or unpacked (see `update`).
+pub const UPDATE_TIMER: usize = 16;
 /// Each tab's sound-stop timer: this plus the tab's id (see `browser::audio_changed`).
 pub const QUIET_TIMERS: usize = 1 << 16;
 /// Each sleeping tab's last-call timer for its page to close (see `browser::sleep_view`).
@@ -199,6 +201,16 @@ pub fn post_action(action: browser::Action) {
             drop(Box::from_raw(raw));
         }
     }
+}
+
+/// Opens a file, folder or address as Windows would on a double-click (`parameters`
+/// null for none); whether it worked.
+pub fn shell_open(target: PCWSTR, parameters: PCWSTR) -> bool {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    let opened =
+        unsafe { ShellExecuteW(None, w!("open"), target, parameters, None, SW_SHOWNORMAL) };
+    // ShellExecute reports success with a value above 32.
+    opened.0 as isize > 32
 }
 
 pub fn set_timer(id: usize, milliseconds: u32) {
@@ -488,6 +500,7 @@ unsafe extern "system" fn window_proc(
                 DOWNLOAD_TIMER => crate::privacy::ask_downloads(),
                 CYCLE_TIMER => browser::cycle_timer(),
                 UBLOCK_TIMER => crate::ublock::poll(),
+                UPDATE_TIMER => crate::update::poll(),
                 PERMISSION_TIMER => crate::privacy::ask_permissions(),
                 FREEZE_TIMER => browser::freeze_timer(),
                 COPY_TIMER => crate::privacy::collect_copy(),

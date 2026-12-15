@@ -52,6 +52,8 @@ const POLL_MS: u32 = 1000;
 /// The window goes over another one coming to the front at once, and again this long
 /// after: games often make their window "always on top" only once it shows.
 const RAISE_TIMER: usize = 3;
+/// Moves the loading line under the strip while the page loads.
+const LOAD_TIMER: usize = 4;
 const RAISE_AGAIN_MS: u32 = 1000;
 
 const NO_RECT: RECT = RECT {
@@ -627,6 +629,13 @@ unsafe extern "system" fn window_proc(
             browser::read_now_playing(false);
             return LRESULT(0);
         }
+        WM_TIMER if wparam.0 == LOAD_TIMER => {
+            let mut strip = RECT::default();
+            let _ = GetClientRect(hwnd, &mut strip);
+            strip.bottom = scaled(hwnd, STRIP);
+            let _ = InvalidateRect(Some(hwnd), Some(&strip), false);
+            return LRESULT(0);
+        }
         WM_TIMER if wparam.0 == RAISE_TIMER => {
             let _ = KillTimer(Some(hwnd), RAISE_TIMER);
             raise(hwnd);
@@ -791,7 +800,11 @@ unsafe extern "system" fn window_proc(
                     })
                 })?
             });
-            toolbar::paint_pip_strip(dc, strip, label, dpi);
+            if toolbar::paint_pip_strip(dc, strip, label, dpi) {
+                SetTimer(Some(hwnd), LOAD_TIMER, 50, None);
+            } else {
+                let _ = KillTimer(Some(hwnd), LOAD_TIMER);
+            }
             if PLAYER.get() {
                 let area = area();
                 let zones = NOW.with(|now| {

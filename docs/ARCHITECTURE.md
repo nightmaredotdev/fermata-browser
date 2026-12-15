@@ -12,6 +12,8 @@ fermata.exe   one process, one UI thread, one message loop
 ├─ privacy.rs       per-view hardening, page events, temporary profile
 ├─ clipboard.rs     copies kept out of clipboard history (with copy.js)
 ├─ ublock.rs        uBlock Origin Lite, downloaded and checked
+├─ extensions.rs    the user's own extensions, from a folder
+├─ update.rs        updating from GitHub, only when asked
 ├─ recovery.rs      the open tabs' list, for reopening them after a crash
 ├─ uia.rs           the toolbar for screen readers (UI Automation)
 ├─ json.rs          JSON of its own: protocol replies, saved files, KeePassXC

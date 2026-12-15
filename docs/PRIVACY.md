@@ -114,8 +114,10 @@ abandoned profiles are removed before a later session starts.
   the page and file they came from, which Windows otherwise stores with each file.
 - Release builds ignore `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, which could
   otherwise open a remote debugging port.
-- "Block ads, trackers & third-party cookies" (on by default) turns on Strict
-  WebView2 Tracking Prevention, blocks third-party cookies, and blocks ads with
+- Blocking is three switches in the Privacy menu, all on by default.
+  "Block trackers & third-party cookies" turns on Strict WebView2 Tracking Prevention
+  and blocks third-party cookies (changing it restarts the engine, which reads the
+  cookie setting at start). "Block ads (uBlock Origin Lite)" blocks ads with
   uBlock Origin Lite: its filter lists (uBlock filters, EasyList, EasyPrivacy, Peter
   Lowe's list, the badware and malware-site lists, and the cookie-notice list) also
   strip YouTube's video ads from the player's data. Fermata downloads one pinned version
@@ -124,7 +126,7 @@ abandoned profiles are removed before a later session starts.
   unpacks it. Its rules run inside the engine; its script wakes only to set them up.
   It costs about 30 MB of memory once idle. Isolated tabs are InPrivate, where the
   engine runs no extensions, so only tracking prevention and the cookie block work
-  there. Until the first download finishes, pages load without ad blocking. Full
+  there (with their switch on). Until the first download finishes, pages load without ad blocking. Full
   uBlock Origin needs Manifest V2, which current Chromium no longer runs.
   **Turn off blocking on this site** (in the menu, for the active page's site) is for
   a site the blocking breaks: uBlock Origin Lite stops filtering it and the page
@@ -202,17 +204,33 @@ abandoned profiles are removed before a later session starts.
   gets YouTube's own dark-theme cookie (`PREF=f6=40000000`, no identifier) before it
   is drawn, so it opens dark instead of flashing white. It is deleted with every other
   cookie when Fermata closes.
-- Cookie banners are answered with "reject" in every tab, isolated ones included.
+- With "Refuse and hide cookie banners" on (the default), cookie banners are answered
+  with "reject" in every tab, isolated ones included.
   Banners from the common consent services (OneTrust, Cookiebot, Didomi,
   Usercentrics) are refused through the service's own documented call, the same as
   its "reject all" or saving with nothing ticked, so a refusal kept in a submenu is
   reached too; only a banner not yet answered is refused, so a choice made on the
   site stays. Other banners are answered where a plain reject control exists (a
   button, or a clickable label inside the banner, in English). "Accept or pay" walls
-  are left alone. While blocking is on, uBlock Origin
-  Lite's "EasyList/uBO – Cookie Notices" list, which Fermata turns on, also hides
+  are left alone. While ads are blocked too, uBlock Origin
+  Lite's "EasyList/uBO – Cookie Notices" list, which Fermata turns on (and off with
+  the switch), also hides
   banners the script does not answer and blocks the scripts behind many of them
   (not in isolated tabs, where the engine runs no extensions).
+- Updates are looked for only when asked (**Check for updates** in the settings
+  menu). Windows' own `curl.exe` asks GitHub's API for the newest release of
+  `nightmaredotdev/fermata-browser`, so GitHub sees the address the request comes
+  from, as any site would; nothing else is sent. If it is newer, Fermata asks before
+  downloading its zip, refuses it unless its SHA-256 matches the one GitHub lists for
+  it, unpacks it with Windows' `tar.exe` into `%APPDATA%\Fermata\update`, and puts
+  its `Fermata.exe` in place of the running one (renamed `*-old.exe` and deleted at
+  the next start). The release is not digitally signed, so the checksum only shows
+  the download arrived as GitHub has it.
+- Extensions of your own (see SHORTCUTS.md) are loaded from
+  `%APPDATA%\Fermata\extensions` as they are: Fermata does not check them, so an
+  extension can read and change every page it asks for. Put in only extensions you
+  trust. They run in the main profile only, never in isolated tabs, and their
+  settings and storage go with the session profile when Fermata closes.
 - Going back after a tab slept uses the pages Fermata remembers for that tab, kept in
   memory only and gone when the tab or Fermata closes. For the mouse's back button, a
   one-line listener runs in a separate script world the page cannot see or reach; it

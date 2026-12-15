@@ -110,6 +110,8 @@ mod native {
         static SETTING_TEXT: Cell<bool> = const { Cell::new(false) };
         /// The picture-in-picture tab and where its sound controls are in its strip.
         static PIP_SOUND: Cell<Option<(u64, SoundZones)>> = const { Cell::new(None) };
+        /// Since when the picture-in-picture page loads, for the line under its strip.
+        static PIP_LOAD: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
         /// Set once typing has asked for the engine to warm up, until the box is left.
         static WARM_SENT: Cell<bool> = const { Cell::new(false) };
     }
@@ -428,6 +430,25 @@ mod native {
         }
     }
 
+    /// Whether `x`, `y` is on the match count while finding: a click there goes to the
+    /// next match (with Shift, the previous one), and the wheel steps through them.
+    fn on_find_label(ui: &Ui, x: i32, y: i32) -> bool {
+        if ui.mode != Mode::Find || ui.find_label.is_none() {
+            return false;
+        }
+        let pill = layout(ui.width, ui.dpi).pill;
+        let right = pill.right - px(ui.dpi, 13.0);
+        inside(
+            &RECT {
+                left: right - zoom_room(ui),
+                right,
+                ..pill
+            },
+            x,
+            y,
+        )
+    }
+
     /// The room that label takes at the end of the address box.
     fn zoom_room(ui: &Ui) -> i32 {
         match zoom_label(ui) {
@@ -716,10 +737,33 @@ mod native {
     }
 
     /// Draws the picture-in-picture window's strip like the active tab: its dot (hollow
-    /// while loading) and title, which hides when the window is too narrow for it.
-    pub fn paint_pip_strip(dc: HDC, strip: RECT, label_text: Option<String>, dpi: u32) {
+    /// while loading) and title, which hides when the window is too narrow for it, and
+    /// the toolbar's loading line along its bottom. Returns whether the page loads (the
+    /// line then moves).
+    pub fn paint_pip_strip(dc: HDC, strip: RECT, label_text: Option<String>, dpi: u32) -> bool {
         let id = crate::browser::pip_tab().unwrap_or(u64::MAX);
         paint_tab_strip(dc, strip, id, label_text, dpi, true);
+        let loading =
+            state::with(|browser| browser.tab(id).is_some_and(|tab| tab.loading)).unwrap_or(false);
+        let started = loading.then(|| PIP_LOAD.get().unwrap_or_else(std::time::Instant::now));
+        PIP_LOAD.set(started);
+        if let Some(started) = started {
+            let progress = load_progress(started.elapsed().as_secs_f64());
+            let width = f64::from(strip.right - strip.left);
+            let line = RECT {
+                top: strip.bottom - px(dpi, 2.0).max(2),
+                right: strip.left + (width * progress) as i32,
+                ..strip
+            };
+            unsafe { fill(dc, line, palette().ink) };
+        }
+        loading
+    }
+
+    /// How far the loading line goes after `seconds`: it eases towards 80% (pages do
+    /// not say how far along they are).
+    fn load_progress(seconds: f64) -> f64 {
+        0.1 + 0.7 * (1.0 - (-seconds / 2.0).exp())
     }
 
     /// A strip showing a tab like the active one in the toolbar: dot, sound and title.
@@ -1641,8 +1685,16 @@ mod native {
                     EN_KILLFOCUS => {
                         with(|ui| ui.focused = false);
                         crate::lists::close_suggestions();
-                        leave_mode();
-                        restore_address();
+                        // Find stays, with its highlights and count, while there is
+                        // something to find: Escape in the box, emptying it or another
+                        // tab ends it.
+                        let finding = with(|ui| (ui.mode == Mode::Find).then_some(ui.edit))
+                            .flatten()
+                            .is_some_and(|edit| GetWindowTextLengthW(edit) > 0);
+                        if !finding {
+                            leave_mode();
+                            restore_address();
+                        }
                         // Leaving the box without opening a page drops the warmed-up view.
                         browser::run(Action::CoolDown);
                         invalidate(hwnd);
@@ -1749,6 +1801,15 @@ mod native {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
+                let mut point = POINT {
+                    x: (lparam.0 & 0xffff) as u16 as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32,
+                };
+                let _ = ScreenToClient(hwnd, &mut point);
+                if with(|ui| on_find_label(ui, point.x, point.y)).unwrap_or(false) {
+                    crate::find::step(delta < 0);
+                    return LRESULT(0);
+                }
                 with(|ui| ui.scroll -= delta * px(ui.dpi, 100.0) / WHEEL_DELTA as i32);
                 invalidate(hwnd);
                 return LRESULT(0);
@@ -1941,6 +2002,10 @@ mod native {
     }
 
     unsafe fn left_down(x: i32, y: i32) {
+        if with(|ui| on_find_label(ui, x, y)).unwrap_or(false) {
+            crate::find::step(GetKeyState(i32::from(VK_SHIFT.0)) >= 0);
+            return;
+        }
         let Some((hit, double, edit)) = with(|ui| {
             let hit = hit_at(ui, x, y);
             ui.pressed = hit;
@@ -2169,6 +2234,7 @@ mod native {
             ui.address_tab = active_id;
             let text = ((switched || !ui.focused || !typed) && ui.mode == Mode::Address)
                 .then_some(address);
+            let stop_finding = switched && ui.mode == Mode::Find;
             let room = zoom_room(ui);
             // The loading line follows the active page.
             let loading = active.filter(|tab| tab.loading).map(|tab| tab.id);
@@ -2189,9 +2255,12 @@ mod native {
                 SetTimer(Some(ui.hwnd), LOAD_TIMER, LOAD_FRAME_MS, None);
             }
             ui.tabs = tabs;
-            (ui.edit, text, room != zoom_room(ui))
+            (ui.edit, text, room != zoom_room(ui), stop_finding)
         });
-        if let Some((edit, text, resize)) = update {
+        if let Some((edit, text, resize, stop_finding)) = update {
+            if stop_finding {
+                leave_mode();
+            }
             if let Some(text) = text {
                 set_edit_text(edit, &text);
             }
@@ -2389,7 +2458,9 @@ mod native {
         } else if ctrl && key == u32::from(b'A') {
             SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
         } else if ctrl && key == u32::from(VK_BACK.0) {
-            delete_word(edit);
+            delete_word(edit, false);
+        } else if ctrl && key == u32::from(VK_DELETE.0) {
+            delete_word(edit, true);
         } else if ctrl && key == u32::from(b'C') {
             SendMessageW(edit, WM_COPY, None, None);
         } else if ctrl && key == u32::from(b'X') {
@@ -2425,8 +2496,9 @@ mod native {
         }
     }
 
-    /// Ctrl+Backspace: deletes the selection, or the word before the caret.
-    unsafe fn delete_word(edit: HWND) {
+    /// Ctrl+Backspace (Ctrl+Delete with `forward`): deletes the selection, or the word
+    /// before (after) the caret. Also used by the notes.
+    pub unsafe fn delete_word(edit: HWND, forward: bool) {
         let (mut start, mut end) = (0u32, 0u32);
         SendMessageW(
             edit,
@@ -2441,11 +2513,20 @@ mod native {
                     .is_some_and(|c| c.is_whitespace() || "/.?&=:-_#".contains(c))
             };
             let mut index = (start as usize).min(text.len());
-            while index > 0 && separator(text[index - 1]) {
-                index -= 1;
-            }
-            while index > 0 && !separator(text[index - 1]) {
-                index -= 1;
+            if forward {
+                while index < text.len() && separator(text[index]) {
+                    index += 1;
+                }
+                while index < text.len() && !separator(text[index]) {
+                    index += 1;
+                }
+            } else {
+                while index > 0 && separator(text[index - 1]) {
+                    index -= 1;
+                }
+                while index > 0 && !separator(text[index - 1]) {
+                    index -= 1;
+                }
             }
             SendMessageW(
                 edit,
@@ -2469,9 +2550,15 @@ mod native {
     /// The settings menu's switches: id, label, and where each lives in the settings.
     /// Where a switch lives in the settings.
     pub(super) type Field = fn(&mut CustomizationConfig) -> &mut bool;
-    pub(super) const SWITCHES: [(usize, &str, Field); 13] = [
-        (31, "Block ads, trackers && third-party cookies", |config| {
+    pub(super) const SWITCHES: [(usize, &str, Field); 15] = [
+        (31, "Block ads (uBlock Origin Lite)", |config| {
             &mut config.privacy.aggressive_ad_tracker_blocking
+        }),
+        (47, "Block trackers && third-party cookies", |config| {
+            &mut config.privacy.block_trackers
+        }),
+        (48, "Refuse and hide cookie banners", |config| {
+            &mut config.privacy.hide_cookie_banners
         }),
         (
             43,
@@ -2558,6 +2645,12 @@ mod native {
     const IMPORT_BOOKMARKS: usize = 900;
     const DEFAULT_BROWSER: usize = 901;
     const CHECK_UPDATES: usize = 903;
+    const EXTENSIONS_FOLDER: usize = 904;
+    /// The extensions found (see `extensions`): on or off.
+    const EXTENSIONS: usize = 700;
+    /// Opening a loaded extension's page.
+    const EXTENSION_PAGES: usize = 750;
+    const EXTENSIONS_MAX: usize = 50;
     const UNREGISTER: usize = 902;
 
     /// A per-site choice, listed under "Site exceptions" to be undone.
@@ -2850,6 +2943,47 @@ mod native {
                 &HSTRING::from(format!("{label}{}", mark(changed))),
             );
         }
+        let Ok(extensions_menu) = CreatePopupMenu() else {
+            return;
+        };
+        let found = crate::extensions::found();
+        let mut pages = Vec::new();
+        for (index, name) in found.iter().enumerate().take(EXTENSIONS_MAX) {
+            let on = !crate::extensions::is_off(name);
+            let _ = AppendMenuW(
+                extensions_menu,
+                item(on),
+                EXTENSIONS + index,
+                &HSTRING::from(name.as_str()),
+            );
+            if on && crate::extensions::page(name).is_some() {
+                pages.push((index, name));
+            }
+        }
+        if !found.is_empty() {
+            let _ = AppendMenuW(extensions_menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+        for (index, name) in pages {
+            let _ = AppendMenuW(
+                extensions_menu,
+                MF_STRING,
+                EXTENSION_PAGES + index,
+                &HSTRING::from(format!("Open {name}'s page")),
+            );
+        }
+        let _ = AppendMenuW(
+            extensions_menu,
+            MF_STRING,
+            EXTENSIONS_FOLDER,
+            w!("Open the extensions folder"),
+        );
+        let _ = AppendMenuW(pages_menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            pages_menu,
+            MF_POPUP,
+            extensions_menu.0 as usize,
+            w!("Extensions"),
+        );
         let _ = AppendMenuW(privacy_menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(
             privacy_menu,
@@ -3001,7 +3135,7 @@ mod native {
             MF_STRING,
             CHECK_UPDATES,
             &HSTRING::from(format!(
-                "Fermata {} \u{2014} latest release\u{2026}",
+                "Check for updates (Fermata {})",
                 env!("CARGO_PKG_VERSION")
             )),
         );
@@ -3050,13 +3184,31 @@ mod native {
                 return;
             }
             IMPORT_BOOKMARKS => return import_bookmarks(root),
+            EXTENSIONS_FOLDER => return crate::extensions::open_folder(),
+            id if (EXTENSION_PAGES..EXTENSION_PAGES + EXTENSIONS_MAX).contains(&id) => {
+                let page = crate::extensions::found()
+                    .get(id - EXTENSION_PAGES)
+                    .and_then(|name| crate::extensions::page(name));
+                if let Some(page) = page {
+                    browser::run(Action::OpenLink(page));
+                }
+                return;
+            }
+            id if (EXTENSIONS..EXTENSIONS + EXTENSIONS_MAX).contains(&id) => {
+                let Some(name) = crate::extensions::found().into_iter().nth(id - EXTENSIONS) else {
+                    return;
+                };
+                let off = &mut config.webpage.extensions_off;
+                if off.contains(&name) {
+                    off.retain(|other| *other != name);
+                } else {
+                    off.push(name);
+                }
+                return browser::run(Action::Preferences(Box::new(config)));
+            }
             REOPEN_LEFT => return browser::run(browser::Action::ReopenLeft),
             // Only when asked: Fermata never checks for updates by itself.
-            CHECK_UPDATES => {
-                return browser::run(browser::Action::OpenLink(
-                    "https://github.com/nightmaredotdev/fermata-browser/releases/latest".into(),
-                ))
-            }
+            CHECK_UPDATES => return crate::update::check(),
             DEFAULT_BROWSER => {
                 if let Err(error) = crate::default_browser::register() {
                     toast(&error);
@@ -3541,7 +3693,7 @@ mod native {
             let seconds = started.elapsed().as_secs_f64();
             let progress = match ui.load_done {
                 Some(_) => 1.0,
-                None => 0.1 + 0.7 * (1.0 - (-seconds / 2.0).exp()),
+                None => load_progress(seconds),
             };
             fill(
                 dc,

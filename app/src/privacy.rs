@@ -1287,8 +1287,13 @@ fn in_worlds_boxed(
 /// become Fermata's own items, which write to the clipboard marked to stay out of Windows'
 /// clipboard history and cloud sync (see `clipboard`). "Copy image" only when the image
 /// can be read from what the page loaded and decoded; otherwise the engine's item
-/// stays, and Fermata takes its copy over.
-fn own_copy_items(core: &ICoreWebView2, args: &ICoreWebView2ContextMenuRequestedEventArgs) {
+/// stays, and Fermata takes its copy over. An image on the web also gets "Open image in
+/// new tab" (the engine has none), which opens it as a link to a new tab would.
+fn own_copy_items(
+    core: &ICoreWebView2,
+    tab: u64,
+    args: &ICoreWebView2ContextMenuRequestedEventArgs,
+) {
     let Ok(items) = (unsafe { args.MenuItems() }) else {
         return;
     };
@@ -1308,11 +1313,15 @@ fn own_copy_items(core: &ICoreWebView2, args: &ICoreWebView2ContextMenuRequested
     let mut count = 0;
     let _ = unsafe { items.Count(&mut count) };
     let mut image = None;
+    let mut first_image_item = None;
     for index in 0..count {
         let Ok(item) = (unsafe { items.GetValueAtIndex(index) }) else {
             continue;
         };
         let name = read_text(|raw| unsafe { item.Name(raw) }).unwrap_or_default();
+        if name.contains("Image") {
+            first_image_item.get_or_insert(index);
+        }
         if name == "copy" {
             let (core, frame) = (core.clone(), frame.clone());
             replace_item(&items, index, &item, move || {
@@ -1334,6 +1343,17 @@ fn own_copy_items(core: &ICoreWebView2, args: &ICoreWebView2ContextMenuRequested
         }
         let text = address.clone();
         replace_item(&items, index, &item, move || crate::clipboard::copy(&text));
+    }
+    let web_image = Url::parse(&source)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"));
+    if let (Some(at), Some(url)) = (first_image_item, web_image) {
+        let item = own_item("Open image in new tab", move || {
+            browser::queue_sleeping_tab(url.clone(), Some(tab), true);
+        });
+        if item.is_some_and(|item| unsafe { items.InsertValueAtIndex(at, &item) }.is_ok()) {
+            image = image.map(|index| if index >= at { index + 1 } else { index });
+        }
     }
     let (Some(index), false) = (image, source.is_empty()) else {
         return;
@@ -1403,29 +1423,39 @@ fn replace_item_boxed(
     item: &ICoreWebView2ContextMenuItem,
     chosen: Box<dyn Fn()>,
 ) {
-    let Some(environment) = crate::engine::running()
-        .and_then(|environment| environment.cast::<ICoreWebView2Environment9>().ok())
-    else {
-        return;
-    };
     let label = read_text(|raw| unsafe { item.Label(raw) }).unwrap_or_default();
+    if let Some(own) = own_item_boxed(&label, chosen) {
+        unsafe {
+            let _ = items.RemoveValueAtIndex(index);
+            let _ = items.InsertValueAtIndex(index, &own);
+        }
+    }
+}
+
+/// A menu item of Fermata's: `chosen` runs when it is picked.
+fn own_item(label: &str, chosen: impl Fn() + 'static) -> Option<ICoreWebView2ContextMenuItem> {
+    own_item_boxed(label, Box::new(chosen))
+}
+
+fn own_item_boxed(label: &str, chosen: Box<dyn Fn()>) -> Option<ICoreWebView2ContextMenuItem> {
+    let environment = crate::engine::running()?
+        .cast::<ICoreWebView2Environment9>()
+        .ok()?;
     unsafe {
-        let Ok(own) = environment.CreateContextMenuItem(
-            &HSTRING::from(label),
-            None,
-            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-        ) else {
-            return;
-        };
+        let own = environment
+            .CreateContextMenuItem(
+                &HSTRING::from(label),
+                None,
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+            )
+            .ok()?;
         let mut token = 0;
         let selected = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
             chosen();
             Ok(())
         }));
-        if own.add_CustomItemSelected(&selected, &mut token).is_ok() {
-            let _ = items.RemoveValueAtIndex(index);
-            let _ = items.InsertValueAtIndex(index, &own);
-        }
+        own.add_CustomItemSelected(&selected, &mut token).ok()?;
+        Some(own)
     }
 }
 
@@ -1619,7 +1649,7 @@ fn webview2_version(core: &ICoreWebView2) -> Option<String> {
 
 /// The saved override, if it was read with this WebView2 version.
 fn saved_brands(core: &ICoreWebView2) -> Option<Rc<str>> {
-    let path = state::with(|browser| browser.config_dir.join(BRANDS_FILE))?;
+    let path = state::config_path(BRANDS_FILE);
     let saved: crate::json::Value = crate::json::parse(fs::read(path).ok()?)?;
     let params = saved["override"].as_str()?;
     (saved["version"].as_str()? == webview2_version(core)? && crate::json::parse(params).is_some())
@@ -2443,7 +2473,11 @@ pub fn source(core: &ICoreWebView2) -> Option<Url> {
 /// Sets up a new tab view. `tab` is the tab's id; events that outlive the tab find no
 /// tab and do nothing.
 pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows::core::Result<()> {
-    let blocking = state::with(|browser| browser.blocking()).unwrap_or(true);
+    let (blocking, banners) = state::with(|browser| {
+        let privacy = &browser.config.privacy;
+        (privacy.block_trackers, privacy.hide_cookie_banners)
+    })
+    .unwrap_or((true, true));
     let controller = &view.controller;
     let core = &view.core;
     unsafe {
@@ -2502,7 +2536,9 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         profile6.SetIsPasswordAutosaveEnabled(false)?;
         profile6.SetIsGeneralAutofillEnabled(false)?;
 
-        add_script(core, CONSENT_SCRIPT)?;
+        if banners {
+            add_script(core, CONSENT_SCRIPT)?;
+        }
         // YouTube opens straight in its dark theme (see youtube.js).
         add_script(core, YOUTUBE_SCRIPT)?;
         // The player's previous, next and seeking (see media.js).
@@ -2766,10 +2802,10 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         // here) is replaced by that item.
         if let Ok(core11) = core.cast::<ICoreWebView2_11>() {
             core11.add_ContextMenuRequested(
-                &ContextMenuRequestedEventHandler::create(Box::new(|sender, args| {
+                &ContextMenuRequestedEventHandler::create(Box::new(move |sender, args| {
                     if let (Some(core), Some(args)) = (sender, args) {
                         lift_lone_items(&args.MenuItems()?)?;
-                        own_copy_items(&core, &args);
+                        own_copy_items(&core, tab, &args);
                     }
                     Ok(())
                 })),
@@ -2946,7 +2982,7 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
     Ok(())
 }
 
-/// Applies a changed blocking setting to a live tab.
+/// Applies a changed tracker-blocking setting to a live tab.
 pub fn apply_optional_protections(core: &ICoreWebView2, ad_tracker_blocking: bool) {
     let result = (|| -> windows::core::Result<()> {
         unsafe {

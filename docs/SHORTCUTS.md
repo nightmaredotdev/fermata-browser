@@ -15,7 +15,7 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | New isolated tab (its own cookie jar, like a private window) | `Ctrl+Shift+N` |
 | Close the active tab | `Ctrl+W` |
 | Next tab / previous tab (a list shows while `Ctrl` is held) | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| Find in the page (in the address box) | `Ctrl+F`; `Enter` / `Shift+Enter` next / previous, `Escape` ends |
+| Find in the page (in the address box) | `Ctrl+F`; `Enter` / `Shift+Enter` next / previous (or click / Shift+click the count, or scroll over it), `Escape` ends |
 | Search the pages visited since Fermata started | `Ctrl+H`; arrows and `Enter` open one, `Escape` ends |
 | Bookmark the page, or remove its bookmark | `Ctrl+D` |
 | Search the bookmarks | `Ctrl+B`; arrows and `Enter` open one, `Shift+Delete` removes it |
@@ -25,7 +25,7 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Open the typed address or search in picture-in-picture | `Ctrl+Enter` in the address box |
 | Mute / unmute the tab | `Ctrl+Alt+M` |
 | Show / hide the notes | `Ctrl+Alt+N`; `Escape` hides them |
-| Reopen the last closed tab (up to 10, kept only in memory); after a crash, before any tab is closed, the tabs from last time | `Ctrl+Shift+T` |
+| Reopen the last closed tab where it was on the strip (up to 10, kept only in memory); after a crash, before any tab is closed, the tabs from last time | `Ctrl+Shift+T` |
 | Duplicate the tab: its page again in a new tab beside it (an isolated tab's copy stays in its isolation) | `Ctrl+Shift+K` |
 | Fill a login from KeePassXC (press again for the site's next login) | `Ctrl+Shift+L` |
 | Open the page's developer tools in their own window | `F12` |
@@ -33,7 +33,8 @@ keys: `Ctrl+,` means hold Ctrl and press the comma key.
 | Swap the page with what shares its line in a split | `Ctrl+Alt+Enter` |
 | Turn that split: side by side ↔ one above the other | `Ctrl+Alt+Shift+Enter` |
 | Take the page out of a split, staying on the split | `Ctrl+Alt+Backspace` |
-| Move the page to picture-in-picture, or bring it back | `Ctrl+Alt+P` |
+| Move the page to picture-in-picture, or bring it back and show it | `Ctrl+Alt+P` |
+| Put the picture-in-picture page back on the tab strip without showing it | `Ctrl+Alt+Shift+P` |
 | Picture-in-picture overlay: see-through, clicks pass through, or back | `Ctrl+Alt+O` |
 | Open the settings menu | `Ctrl+,` (Ctrl + comma); `Escape` closes it |
 | Leave the address bar | `Escape` (restores the page address) or `Enter` (navigates) |
@@ -44,7 +45,10 @@ there) empties the tab again, and Forward opens it again, with the pages after i
 the mouse's back and forward buttons do the same. Back and Forward also go on after a
 tab slept and woke, which ends the engine's own history.
 
-Closing the last remaining tab closes Fermata, like closing the window; a page cannot
+Closing the active tab shows the tab used before it (the split's other page, in a
+split), not the one beside it. The page's right-click menu on an image also has
+**Open image in new tab**, which opens it in the background, as a link opened in a
+new tab. Closing the last remaining tab closes Fermata, like closing the window; a page cannot
 close it by itself. Closing Fermata always clears browsing data. After `Alt+Tab`, keyboard focus returns to the active page.
 
 ## Split view
@@ -115,7 +119,10 @@ mix (a 2×2 grid, four in a row, one large page beside two small ones).
   `Escape` closes the suggestions. Nothing is sent anywhere.
 - **`Ctrl+F`** turns the address box into a find field for the active page: matches
   are highlighted, and the box ends with where the current one is ("3/12"). Pressed
-  in the picture-in-picture page, it finds in that page.
+  in the picture-in-picture page, it finds in that page. Clicking the page keeps the
+  highlights and the count; clicking the count goes to the next match (`Shift`+click,
+  the previous one) and scrolling over it steps through them. `Escape` in the box,
+  emptying it or switching tabs ends it.
 - **`Ctrl+H`** turns the address box into a search through the pages visited since
   Fermata started, newest first, listed under it. Typing filters by title or address;
   picking one switches to the tab showing it, or opens it in the active tab if that
@@ -147,7 +154,9 @@ mix (a 2×2 grid, four in a row, one large page beside two small ones).
 
 `Ctrl+Alt+N` opens a small text panel over the top-right of the page for jotting
 things down. `Escape` or `Ctrl+Alt+N` hides it and the text stays; pressing it while
-the page has focus brings the notes back to the front. The text is kept only in
+the page has focus brings the notes back to the front. The wheel scrolls them under
+the pointer, even while the page has focus; `Ctrl+Backspace` / `Ctrl+Delete` delete a
+word, `Ctrl+A` selects everything. The text is kept only in
 memory: it is never written to disk and is gone when Fermata closes.
 
 ## Sound
@@ -184,9 +193,14 @@ puts itself on top. Only a game in exclusive full screen covers it, as it covers
 window; its borderless or windowed full screen does not.
 
 - `Ctrl+Alt+P` moves the active tab there: it leaves the tab strip, and the main
-  window shows the tab beside it (a new, empty one if it was the only tab). Pressed
-  inside the picture-in-picture page, it brings the page back. Moving another tab
-  there sends the first one back as a background tab.
+  window shows the tab beside it (a new, empty one if it was the only tab). While a
+  page is in picture-in-picture, it brings that page back and shows it, pressed in
+  either window (as double-clicking the strip); in a link preview, the previewed page
+  moves there, sending the first one back as a background tab.
+- `Ctrl+Alt+Shift+P` puts the picture-in-picture page back on the tab strip without
+  showing it (as middle-clicking the strip), from either window. Followed by
+  `Ctrl+Alt+P`, it swaps the active tab in. Dragging a tab out of the window swaps in
+  one move.
 - **Shortcuts inside the page** work on it: bookmark, copy its address, fill a login,
   developer tools, mute, close, and find (typed in the main window's address box,
   matches in the page). Those that open something in the main window (new tab, the
@@ -199,8 +213,8 @@ window; its borderless or windowed full screen does not.
   it goes back to picture-in-picture); on the pages, it splits as any dropped tab (the
   preview shows where). Let go anywhere else and it stays in picture-in-picture.
 - The window has no buttons. Its top strip shows the tab like the active tab in the
-  toolbar (dot, hollow while loading, and title) and moves the window; its edges
-  resize it.
+  toolbar (dot, hollow while loading, and title), with the toolbar's loading line
+  along its bottom while the page loads, and moves the window; its edges resize it.
   It opens at the bottom-right of the screen and keeps its place and size until
   Fermata closes.
 - **Double-click the strip** to bring the page back into the tab strip and show it;
@@ -297,21 +311,30 @@ reads the page's state once a second; it reads nothing otherwise.
   Then the settings, in groups: the **Search engine** (DuckDuckGo, Brave Search,
   Startpage, Mullvad Leta, Mojeek, and a self-hosted engine first); the **Theme**
   (following Windows, light or dark); **Privacy**
-  (blocking with uBlock Origin Lite, resisting fingerprinting, forgetting sites that
+  (blocking ads with uBlock Origin Lite, blocking trackers and third-party cookies,
+  refusing and hiding cookie banners, resisting fingerprinting, forgetting sites that
   are not open in a tab, no referrer to other sites, hiding from screenshots and
   screen sharing, clearing copies after 10 seconds, permissions refused without asking, and the site exceptions: sites
   kept signed in, allowed without HTTPS or with blocking off, and remembered
   permission answers;
   choosing one undoes it); **Connection** (encrypted DNS, strict HTTPS, falling back
   when a service is down); **Pages** (JavaScript, the right-click menu on pages, playing
-  DRM-protected media);
+  DRM-protected media, and **Extensions**: see below);
   **Performance** (tabs kept in RAM, software rendering). Then **Import bookmarks…** and **Set as
-  default browser…**. At the bottom: **Fermata *version* — latest
-  release…**, which opens the GitHub release page to compare (in the active tab if
-  it is a new, empty one, else in a new tab; Fermata
-  never checks for updates by itself). A choice applies and saves at once. A setting changed from its
+  default browser…**. At the bottom: **Check for updates (Fermata *version*)**: if
+  GitHub has a newer release, Fermata asks, then downloads it, checks it, puts it in
+  place of the running exe and restarts into it with the tabs (Fermata never checks
+  by itself; see [PRIVACY.md](PRIVACY.md)). A choice applies and saves at once. A setting changed from its
   default shows a `•` after its name (submenus too, when anything inside differs).
   Menus follow Fermata's dark look.
+- **Extensions** (Pages > Extensions): Chromium extensions put in
+  `%APPDATA%\Fermata\extensions` (**Open the extensions folder** opens it), each an
+  unpacked folder holding its `manifest.json` (unzip a downloaded one there first,
+  with right-click > Extract All). Each is listed and on until unticked there. Turning one on or off restarts the engine, which reloads the pages. The
+  engine has no toolbar buttons for extensions, so **Open *name*'s page** opens an
+  extension's options page (or its popup, if it has none) as a tab. Their settings
+  start fresh every run (the session profile is deleted on close), and isolated tabs
+  run none.
 
 ## Keyboard and mouse parity
 
@@ -332,6 +355,7 @@ reads the page's state once a second; it reads nothing otherwise.
 | Pop a page out and show it | — | Double-click its tab |
 | Span a whole edge | — | Drop a tab on the outer edge of the page area |
 | Picture-in-picture / back | `Ctrl+Alt+P` | Drag a tab out of the window / double-click the strip |
+| Picture-in-picture back, not shown | `Ctrl+Alt+Shift+P` | Middle-click the strip |
 | Picture-in-picture overlay / back | `Ctrl+Alt+O` (from anywhere while on) | — |
 | Swap / turn / leave a split | `Ctrl+Alt+Enter` / `Ctrl+Alt+Shift+Enter` / `Ctrl+Alt+Backspace` | Drop a tab in the middle of a page / onto another page's edge / back on the strip |
 | Resize / close a side | — | Drag the line / to an edge |
@@ -376,6 +400,7 @@ Shortcuts have no Settings control. Edit the `shortcuts` section of
   "devTools": "F12",
   "leaveSplit": "Ctrl+Alt+Backspace",
   "pictureInPicture": "Ctrl+Alt+P",
+  "pipBack": "Ctrl+Alt+Shift+P",
   "pipOverlay": "Ctrl+Alt+O",
   "find": "Ctrl+F",
   "history": "Ctrl+H",

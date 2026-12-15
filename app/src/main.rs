@@ -8,6 +8,7 @@ mod clipboard;
 mod customization;
 mod default_browser;
 mod engine;
+mod extensions;
 mod find;
 mod glance;
 mod json;
@@ -27,6 +28,7 @@ mod state;
 mod toolbar;
 mod ublock;
 mod uia;
+mod update;
 mod window;
 
 use windows::core::{w, HSTRING, PCSTR, PCWSTR};
@@ -159,6 +161,7 @@ fn run() -> Result<(), String> {
         .map(std::path::PathBuf::from)
         .ok_or("Could not find the AppData folder.")?;
     let config_dir = settings_folder(&app_data);
+    let updated_tabs = update::after_start(&config_dir);
     default_browser::rename_entries();
     let config = customization::load_or_create(&config_dir)?;
     let (session_dir, session_lock, left) = privacy::create_session_directory()?;
@@ -186,9 +189,13 @@ fn run() -> Result<(), String> {
         Some(link) => browser::Action::OpenLink(link),
         None => browser::Action::NewTab,
     });
-    recovery::offer(left);
+    match updated_tabs {
+        Some(tabs) => recovery::reopen(&tabs),
+        None => recovery::offer(left),
+    }
     window::run_loop();
     clean_up();
+    update::restart_if_updated();
     Ok(())
 }
 

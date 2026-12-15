@@ -5,14 +5,13 @@
 //! argument (see `main`). Nothing is written until this is chosen from the menu, and
 //! "Remove from Windows" deletes every entry again.
 
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
     RRF_RT_REG_SZ,
 };
-use windows::Win32::UI::Shell::{SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 
 const NAME: &str = "Fermata";
 /// What a web link opens with.
@@ -88,16 +87,10 @@ pub fn is_registered() -> bool {
 pub fn register() -> Result<(), String> {
     write_entries()?;
     changed();
-    unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            w!("ms-settings:defaultapps?registeredAppUser=Fermata"),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        );
-    }
+    crate::window::shell_open(
+        windows::core::w!("ms-settings:defaultapps?registeredAppUser=Fermata"),
+        PCWSTR::null(),
+    );
     Ok(())
 }
 

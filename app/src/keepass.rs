@@ -601,12 +601,12 @@ fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
-fn pairing_path() -> Option<PathBuf> {
-    state::with(|browser| browser.config_dir.join(PAIRING_FILE))
+fn pairing_path() -> PathBuf {
+    state::config_path(PAIRING_FILE)
 }
 
 fn load_pairing() -> Option<Pairing> {
-    let sealed = std::fs::read(pairing_path()?).ok()?;
+    let sealed = std::fs::read(pairing_path()).ok()?;
     let plain = dpapi(&sealed, false)?;
     let value = crate::json::parse(&plain)?;
     Some(Pairing {
@@ -617,8 +617,8 @@ fn load_pairing() -> Option<Pairing> {
 
 fn save_pairing(pairing: &Pairing) {
     let plain = json!({ "id": pairing.id, "key": pairing.key }).to_string();
-    if let (Some(path), Some(sealed)) = (pairing_path(), dpapi(plain.as_bytes(), true)) {
-        let _ = std::fs::write(path, sealed);
+    if let Some(sealed) = dpapi(plain.as_bytes(), true) {
+        let _ = std::fs::write(pairing_path(), sealed);
     }
 }
 

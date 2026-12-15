@@ -89,6 +89,8 @@ pub struct Webpage {
     /// registered. Off by default, as in LibreWolf: the module is closed source, and
     /// sites can see it is there.
     pub drm: bool,
+    /// The user's extensions turned off, by folder name (see `extensions`).
+    pub extensions_off: Vec<String>,
 }
 
 impl Default for Webpage {
@@ -97,6 +99,7 @@ impl Default for Webpage {
             javascript: true,
             context_menu: true,
             drm: false,
+            extensions_off: Vec::new(),
         }
     }
 }
@@ -120,8 +123,11 @@ pub struct Shortcuts {
     pub dev_tools: String,
     /// Takes the active tab out of the split, staying on the split.
     pub leave_split: String,
-    /// Moves the active tab to the picture-in-picture window, or brings it back.
+    /// Moves the active tab to the picture-in-picture window, or brings that window's
+    /// tab back and shows it.
     pub picture_in_picture: String,
+    /// Puts the picture-in-picture tab back on the strip without showing it.
+    pub pip_back: String,
     /// Makes the picture-in-picture window see-through and lets clicks pass through it,
     /// or ends that; while on, it works from anywhere in Windows.
     pub pip_overlay: String,
@@ -151,7 +157,7 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     /// UI action names paired with their configured key combos.
-    pub fn actions(&self) -> [(&'static str, &str); 24] {
+    pub fn actions(&self) -> [(&'static str, &str); 25] {
         [
             ("focusAddress", &self.focus_address),
             ("newTab", &self.new_tab),
@@ -165,6 +171,7 @@ impl Shortcuts {
             ("devTools", &self.dev_tools),
             ("leaveSplit", &self.leave_split),
             ("pictureInPicture", &self.picture_in_picture),
+            ("pipBack", &self.pip_back),
             ("pipOverlay", &self.pip_overlay),
             ("find", &self.find),
             ("history", &self.history),
@@ -181,7 +188,7 @@ impl Shortcuts {
     }
 
     /// The same, to change: one place per setting name.
-    fn slots(&mut self) -> [(&'static str, &mut String); 24] {
+    fn slots(&mut self) -> [(&'static str, &mut String); 25] {
         [
             ("focusAddress", &mut self.focus_address),
             ("newTab", &mut self.new_tab),
@@ -195,6 +202,7 @@ impl Shortcuts {
             ("devTools", &mut self.dev_tools),
             ("leaveSplit", &mut self.leave_split),
             ("pictureInPicture", &mut self.picture_in_picture),
+            ("pipBack", &mut self.pip_back),
             ("pipOverlay", &mut self.pip_overlay),
             ("find", &mut self.find),
             ("history", &mut self.history),
@@ -283,6 +291,7 @@ impl Default for Shortcuts {
             dev_tools: "F12".into(),
             leave_split: "Ctrl+Alt+Backspace".into(),
             picture_in_picture: "Ctrl+Alt+P".into(),
+            pip_back: "Ctrl+Alt+Shift+P".into(),
             pip_overlay: "Ctrl+Alt+O".into(),
             find: "Ctrl+F".into(),
             history: "Ctrl+H".into(),
@@ -318,7 +327,13 @@ impl Default for Performance {
 
 #[derive(Debug, Clone)]
 pub struct PrivacyDeclaration {
+    /// Ads blocked by uBlock Origin Lite (`aggressiveAdTrackerBlocking`, its old name).
     pub aggressive_ad_tracker_blocking: bool,
+    /// The engine's strict tracking prevention, and third-party cookies blocked.
+    pub block_trackers: bool,
+    /// Cookie banners refused (`consent.js`) and, with ads blocked, hidden by Lite's
+    /// cookie-notice list.
+    pub hide_cookie_banners: bool,
     pub clear_on_close: bool,
     pub save_history: bool,
     pub save_passwords: bool,
@@ -381,6 +396,8 @@ impl Default for PrivacyDeclaration {
     fn default() -> Self {
         Self {
             aggressive_ad_tracker_blocking: true,
+            block_trackers: true,
+            hide_cookie_banners: true,
             clear_on_close: true,
             save_history: false,
             save_passwords: false,
@@ -437,6 +454,7 @@ impl CustomizationConfig {
                         ("javascript", Slot::Switch(&mut webpage.javascript)),
                         ("contextMenu", Slot::Switch(&mut webpage.context_menu)),
                         ("drm", Slot::Switch(&mut webpage.drm)),
+                        ("extensionsOff", Slot::Texts(&mut webpage.extensions_off)),
                     ],
                     false,
                 ),
@@ -472,6 +490,11 @@ impl CustomizationConfig {
                         (
                             "aggressiveAdTrackerBlocking",
                             Slot::Switch(&mut privacy.aggressive_ad_tracker_blocking),
+                        ),
+                        ("blockTrackers", Slot::Switch(&mut privacy.block_trackers)),
+                        (
+                            "hideCookieBanners",
+                            Slot::Switch(&mut privacy.hide_cookie_banners),
                         ),
                         ("clearOnClose", Slot::Switch(&mut privacy.clear_on_close)),
                         ("saveHistory", Slot::Switch(&mut privacy.save_history)),
