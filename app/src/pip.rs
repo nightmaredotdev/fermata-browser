@@ -265,20 +265,12 @@ pub fn overlay_off() {
     }
 }
 
-/// The window takes its page's title, which Alt+Tab shows.
+/// The window takes its page's title, which Alt+Tab and screen readers say.
 fn name_after_page(hwnd: HWND) {
-    thread_local! {
-        static NAMED: RefCell<String> = const { RefCell::new(String::new()) };
-    }
     let title = browser::pip_tab()
         .and_then(browser::tab_title)
         .unwrap_or_default();
-    if NAMED.with(|named| *named.borrow() != title) {
-        unsafe {
-            let _ = SetWindowTextW(hwnd, &windows::core::HSTRING::from(title.as_str()));
-        }
-        NAMED.with(|named| *named.borrow_mut() = title);
-    }
+    window::rename(hwnd, &title);
 }
 
 /// Another window came to the front: the window goes over it (see `RAISE_TIMER`).

@@ -203,6 +203,18 @@ pub fn post_action(action: browser::Action) {
     }
 }
 
+/// Names a window (what Alt+Tab and screen readers say), if its name changed.
+pub fn rename(window: HWND, name: &str) {
+    let length = unsafe { GetWindowTextLengthW(window) }.max(0) as usize;
+    let mut current = vec![0u16; length + 1];
+    let copied = unsafe { GetWindowTextW(window, &mut current) }.max(0) as usize;
+    if String::from_utf16_lossy(&current[..copied]) != name {
+        unsafe {
+            let _ = SetWindowTextW(window, &windows::core::HSTRING::from(name));
+        }
+    }
+}
+
 /// Opens a file, folder or address as Windows would on a double-click (`parameters`
 /// null for none); whether it worked.
 pub fn shell_open(target: PCWSTR, parameters: PCWSTR) -> bool {

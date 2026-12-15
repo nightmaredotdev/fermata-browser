@@ -658,6 +658,7 @@ pub fn open_glance(url: Url, from: u64) {
         toolbar::toast("Could not open the preview.");
         return;
     }
+    crate::uia::announce(window::hwnd(), "Link preview. Escape closes it.");
     request_view(id, None);
     toolbar::refresh();
 }
@@ -782,6 +783,8 @@ fn picture_in_picture(id: Option<u64>) -> Result<(), String> {
     if from_glance {
         glance::close();
     }
+    let title = tab_title(id).unwrap_or_default();
+    crate::uia::announce(window::hwnd(), &format!("{title}, in picture-in-picture"));
     resize_views();
     window::repaint();
     match next {

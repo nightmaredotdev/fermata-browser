@@ -277,6 +277,9 @@ unsafe extern "system" fn window_proc(
             if let Some(id) = browser::glance_tab() {
                 let dpi = GetDpiForWindow(hwnd).max(96);
                 toolbar::paint_tab_strip(dc, strip, id, None, dpi, false);
+                // What a screen reader says when the page inside gets the keyboard.
+                let title = browser::tab_title(id).unwrap_or_default();
+                window::rename(hwnd, &format!("Preview: {title}"));
             }
             let _ = EndPaint(hwnd, &paint);
             return LRESULT(0);

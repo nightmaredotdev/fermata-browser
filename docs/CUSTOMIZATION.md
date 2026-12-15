@@ -17,7 +17,9 @@ flipped when needed. Everything else is fixed.
   authors made them. Some sites keep their own theme setting instead (Jira, for
   example, stays light unless its own theme is set to match the browser).
 - Screen readers (Narrator, NVDA, JAWS) can read and use the tabs, the settings and
-  window buttons and the address box, and hear toasts and the marked row of a list.
+  window buttons and the address box, and hear toasts and the marked row of a list. A
+  link preview and the picture-in-picture window are named after their page, and
+  opening either is announced.
   This costs nothing while no screen reader is running.
 - Font, density, animation, corner radius, and interface scale are fixed.
 - Webpage motion is always reduced: CSS animations and transitions jump straight to
