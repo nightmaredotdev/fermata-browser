@@ -78,6 +78,13 @@ abandoned profiles are removed before a later session starts.
   Quad9 is used. A setting; on by default. With it, connections also hide the site's name where the
   site supports it (Encrypted Client Hello), so the provider does not see it there
   either; measured on Cloudflare and tls-ech.dev.
+- The network is not asked for a proxy. Windows' "Automatically detect settings"
+  (on by default in Windows) lets the engine look for one on the network (WPAD), and
+  on a shared network, such as a café's Wi-Fi, any machine there can answer and route
+  the browsing through itself. Fermata reads Windows' proxy settings when the engine
+  starts and passes on only a setup script or a proxy set by hand; with neither, no
+  proxy is used. "Let the network pick a proxy (WPAD)" in Connection (off by default)
+  follows Windows instead, for networks that need it, such as some companies'.
 - HTTPS first: a plain-HTTP address is loaded over HTTPS. If that fails, or the page
   has not started loading within 3 seconds, it loads over HTTP and a notice says the
   site is not encrypted; that host then stays on HTTP until Fermata closes. Home-network

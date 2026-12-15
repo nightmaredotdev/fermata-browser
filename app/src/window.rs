@@ -549,21 +549,29 @@ unsafe extern "system" fn window_proc(
 /// Whether Windows is set to light colours for apps (Settings → Personalization →
 /// Colors). Dark when it cannot be read.
 pub fn apps_use_light_theme() -> bool {
+    registry_number(
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+        w!("AppsUseLightTheme"),
+    ) == Some(1)
+}
+
+/// A number setting of the Windows user (under `HKEY_CURRENT_USER`).
+pub fn registry_number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     let mut value = 0u32;
     let mut size = 4u32;
     let result = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
+            key,
+            name,
             RRF_RT_REG_DWORD,
             None,
             Some(&mut value as *mut u32 as *mut std::ffi::c_void),
             Some(&mut size),
         )
     };
-    result.is_ok() && value == 1
+    result.is_ok().then_some(value)
 }
 
 /// Draws all of Fermata's windows again (the main window with the toolbar and lists,

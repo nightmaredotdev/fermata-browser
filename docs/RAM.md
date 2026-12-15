@@ -64,7 +64,8 @@ example.com open, three minutes idle, Fermata's engine flags, a fresh profile:
 - No traffic of the engine's own: the only connections were the encrypted DNS
   resolvers and the page. The plain DNS lookups were for the resolvers' own
   addresses and for Windows' proxy auto-detection (`wpad`), which follows Windows'
-  "Automatically detect settings". The IPv6 "connections" in its log are a routing
+  "Automatically detect settings" (since then off unless the "Let the network pick a
+  proxy" switch is on; see PRIVACY.md). The IPv6 "connections" in its log are a routing
   check that sends nothing.
 - So no engine feature was found to switch off: there was no spare process and no
   background download to save.

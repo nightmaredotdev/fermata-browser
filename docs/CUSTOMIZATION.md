@@ -28,6 +28,8 @@ flipped when needed. Everything else is fixed.
   see PRIVACY.md; about 30 MB of memory once idle), blocking trackers and third-party
   cookies (the engine's own), and refusing and hiding cookie banners. A site the ad
   blocking breaks can have it turned off from the menu.
+- The network is not asked for a proxy (WPAD) unless "Let the network pick a proxy" is
+  on; a proxy or setup script set by hand in Windows is still used (see PRIVACY.md).
 - Extensions of your own, from a folder (see SHORTCUTS.md).
 - Optional software rendering: pages are drawn by the CPU instead of the GPU, which
   uses less memory but more CPU while scrolling or playing video. Off by default.

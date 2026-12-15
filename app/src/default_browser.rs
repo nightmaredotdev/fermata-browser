@@ -56,13 +56,20 @@ fn set(key: &str, name: Option<&str>, value: &str) -> Result<(), String> {
 }
 
 fn get(key: &str) -> Option<String> {
+    let key = HSTRING::from(key);
+    registry_text(PCWSTR(key.as_ptr()), PCWSTR::null())
+}
+
+/// A text setting of the Windows user (under `HKEY_CURRENT_USER`); `name` null for the
+/// key's default value.
+pub fn registry_text(key: PCWSTR, name: PCWSTR) -> Option<String> {
     let mut buffer = vec![0u16; 1024];
     let mut size = (buffer.len() * 2) as u32;
     let result = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            &HSTRING::from(key),
-            PCWSTR::null(),
+            key,
+            name,
             RRF_RT_REG_SZ,
             None,
             Some(buffer.as_mut_ptr().cast()),

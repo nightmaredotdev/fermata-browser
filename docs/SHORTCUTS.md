@@ -318,7 +318,7 @@ reads the page's state once a second; it reads nothing otherwise.
   kept signed in, allowed without HTTPS or with blocking off, and remembered
   permission answers;
   choosing one undoes it); **Connection** (encrypted DNS, strict HTTPS, falling back
-  when a service is down); **Pages** (JavaScript, the right-click menu on pages, playing
+  when a service is down, letting the network pick a proxy); **Pages** (JavaScript, the right-click menu on pages, playing
   DRM-protected media, and **Extensions**: see below);
   **Performance** (tabs kept in RAM, software rendering). Then **Import bookmarks…** and **Set as
   default browser…**. At the bottom: **Check for updates (Fermata *version*)**: if

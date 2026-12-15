@@ -3308,6 +3308,7 @@ fn apply_preferences(config: CustomizationConfig) -> Result<(), String> {
                 != saved.performance.software_rendering
                 || old.webpage.drm != saved.webpage.drm
                 || old.privacy.encrypted_dns != saved.privacy.encrypted_dns
+                || old.privacy.proxy_auto_detect != saved.privacy.proxy_auto_detect
                 || (saved.privacy.encrypted_dns
                     && old.privacy.fallbacks != saved.privacy.fallbacks)
                 || blocking_changed

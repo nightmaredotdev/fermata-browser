@@ -2550,7 +2550,7 @@ mod native {
     /// The settings menu's switches: id, label, and where each lives in the settings.
     /// Where a switch lives in the settings.
     pub(super) type Field = fn(&mut CustomizationConfig) -> &mut bool;
-    pub(super) const SWITCHES: [(usize, &str, Field); 15] = [
+    pub(super) const SWITCHES: [(usize, &str, Field); 16] = [
         (31, "Block ads (uBlock Origin Lite)", |config| {
             &mut config.privacy.aggressive_ad_tracker_blocking
         }),
@@ -2590,6 +2590,9 @@ mod native {
         (41, "Fall back when a service is down", |config| {
             &mut config.privacy.fallbacks
         }),
+        (49, "Let the network pick a proxy (WPAD)", |config| {
+            &mut config.privacy.proxy_auto_detect
+        }),
         (39, "Hide from screenshots and screen sharing", |config| {
             &mut config.privacy.hide_from_capture
         }),
@@ -2601,7 +2604,7 @@ mod native {
     /// performance (3).
     fn switch_group(id: usize) -> usize {
         match id {
-            33 | 36 | 41 => 1,
+            33 | 36 | 41 | 49 => 1,
             35 | 40 | 46 => 2,
             32 => 3,
             _ => 0,

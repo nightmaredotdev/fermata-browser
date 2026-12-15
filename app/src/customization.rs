@@ -376,6 +376,9 @@ pub struct PrivacyDeclaration {
     /// Pages are told the time zone is UTC and the PC has 4 processor cores (see
     /// `privacy::fingerprint`). Off by default: times on sites show in UTC.
     pub resist_fingerprinting: bool,
+    /// The engine may ask the network for a proxy (WPAD), as Windows' "Automatically
+    /// detect settings" says. Off by default (see `engine::proxy_arguments`).
+    pub proxy_auto_detect: bool,
 }
 
 /// Permissions a page can ask for: name, menu label, refused by default.
@@ -417,6 +420,7 @@ impl Default for PrivacyDeclaration {
             unblocked_sites: Vec::new(),
             site_permissions: Vec::new(),
             resist_fingerprinting: false,
+            proxy_auto_detect: false,
             hide_from_capture: false,
             clear_copies: false,
         }
@@ -534,6 +538,10 @@ impl CustomizationConfig {
                         (
                             "resistFingerprinting",
                             Slot::Switch(&mut privacy.resist_fingerprinting),
+                        ),
+                        (
+                            "proxyAutoDetect",
+                            Slot::Switch(&mut privacy.proxy_auto_detect),
                         ),
                     ],
                     false,

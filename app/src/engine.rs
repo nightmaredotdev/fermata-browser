@@ -168,13 +168,42 @@ fn finish_shutdown() {
     }
 }
 
+/// Windows' proxy settings without "Automatically detect settings" (WPAD), which lets
+/// any machine on the network, a café's Wi-Fi included, offer itself as the proxy: a
+/// setup script or a proxy set by hand is kept, else none is used. Read when the engine
+/// starts.
+fn proxy_arguments() -> String {
+    use windows::core::w;
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+    let text = |name| {
+        crate::default_browser::registry_text(key, name)
+            .map(|value| value.replace('"', ""))
+            .filter(|value| !value.trim().is_empty())
+    };
+    if let Some(script) = text(w!("AutoConfigURL")) {
+        return format!(" --proxy-pac-url=\"{script}\"");
+    }
+    let by_hand = crate::window::registry_number(key, w!("ProxyEnable")) == Some(1);
+    match by_hand.then(|| text(w!("ProxyServer"))).flatten() {
+        Some(server) => {
+            let mut arguments = format!(" --proxy-server=\"{server}\"");
+            if let Some(bypass) = text(w!("ProxyOverride")) {
+                arguments.push_str(&format!(" --proxy-bypass-list=\"{bypass}\""));
+            }
+            arguments
+        }
+        None => " --no-proxy-server".into(),
+    }
+}
+
 fn start() {
-    let (folder, software, drm) = state::with(|browser| {
+    let (folder, software, drm, auto_proxy) = state::with(|browser| {
         crate::profile::prepare(&browser.config, &browser.config_dir, &browser.session_dir);
         (
             browser.session_dir.clone(),
             browser.config.performance.software_rendering,
             browser.config.webpage.drm,
+            browser.config.privacy.proxy_auto_detect,
         )
     })
     .unwrap_or_default();
@@ -182,6 +211,9 @@ fn start() {
     arguments.push_str(if drm { LOCAL_COMPONENTS } else { NO_COMPONENTS });
     if software {
         arguments.push_str(" --disable-gpu");
+    }
+    if !auto_proxy {
+        arguments.push_str(&proxy_arguments());
     }
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
