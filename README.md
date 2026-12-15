@@ -1,5 +1,10 @@
 # Fermata
 
+[![Release](https://img.shields.io/github/v/release/nightmaredotdev/fermata-browser?include_prereleases&label=release)](https://github.com/nightmaredotdev/fermata-browser/releases)
+[![Verify](https://github.com/nightmaredotdev/fermata-browser/actions/workflows/ci.yml/badge.svg)](https://github.com/nightmaredotdev/fermata-browser/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/nightmaredotdev/fermata-browser)](LICENSE)
+![Windows 10 and 11, x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4)
+
 Fermata is a lightweight, private Windows browser built to use as little RAM as possible.
 
 ## Launch Fermata
