@@ -3427,14 +3427,20 @@ fn close_everything() {
     engine::shutdown(Box::new(window::destroy));
 }
 
-/// Reduced motion for pages. The colour scheme is not forced on pages: sites are only
-/// told the preferred one (see `privacy::set_color_scheme`), since forcing it turned the
-/// default text white on sites that paint their own light background.
+/// Reduced motion for pages: transitions are off and animations end at once. Transitions
+/// are turned off (0s) rather than made very short: a short one on every element would
+/// make each element without a transition of its own (transition-property defaults to
+/// `all`) animate every change, so a zoom or a page-wide change started thousands of
+/// transitions (zooming YouTube took 0.5 to 0.9 s instead of about 0.1 s).
+///
+/// The colour scheme is not forced on pages: sites are only told the preferred one (see
+/// `privacy::set_color_scheme`), since forcing it turned the default text white on sites
+/// that paint their own light background.
 const PAGE_STYLE: &str = r#"(() => {
   if (document.getElementById('__fermata_safe_page_style')) return;
   const style = document.createElement('style');
   style.id = '__fermata_safe_page_style';
-  style.textContent = '*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.001ms!important}';
+  style.textContent = '*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:0s!important;transition-delay:0s!important}';
   document.documentElement.append(style);
 })();"#;
 
