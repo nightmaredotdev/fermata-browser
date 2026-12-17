@@ -3,7 +3,7 @@
 
 use crate::{browser, state, state::View, window};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
     rc::Rc,
@@ -1510,20 +1510,28 @@ fn call_devtools(
         params["userGesture"] = true.into();
     }
     let next = core.clone();
-    let mut then = Some(then);
+    // Shared with the call below: if the call fails at once, the engine never answers,
+    // and `then` is told there is no reply so nothing waits on it.
+    let then = Rc::new(Cell::new(Some(then)));
+    let waiting = then.clone();
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
         let reply = result.ok().and_then(|()| crate::json::parse(&json));
-        if let Some(then) = then.take() {
+        if let Some(then) = waiting.take() {
             then(&next, reply);
         }
         Ok(())
     }));
-    unsafe {
-        let _ = core.CallDevToolsProtocolMethod(
+    let called = unsafe {
+        core.CallDevToolsProtocolMethod(
             &HSTRING::from(method),
             &HSTRING::from(params.to_string()),
             &done,
-        );
+        )
+    };
+    if called.is_err() {
+        if let Some(then) = then.take() {
+            then(core, None);
+        }
     }
 }
 
