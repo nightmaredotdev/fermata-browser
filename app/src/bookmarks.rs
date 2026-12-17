@@ -82,8 +82,9 @@ fn clean_title(title: &str) -> String {
     title
 }
 
-pub fn all() -> Vec<(String, String)> {
-    with(|list| list.clone())
+/// Reads the bookmarks in place (address, title), without copying them.
+pub fn read<R>(look: impl FnOnce(&[(String, String)]) -> R) -> R {
+    with(|list| look(list))
 }
 
 pub fn contains(url: &str) -> bool {

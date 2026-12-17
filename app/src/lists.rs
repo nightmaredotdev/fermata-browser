@@ -178,7 +178,7 @@ pub fn filter(kind: Kind, filter: &str) {
         Kind::History => {
             state::with(|browser| pages(browser.history.iter(), &filter)).unwrap_or_default()
         }
-        Kind::Bookmarks => pages(bookmarks::all().iter(), &filter),
+        Kind::Bookmarks => bookmarks::read(|list| pages(list.iter(), &filter)),
         Kind::Downloads => DOWNLOADS.with(|list| {
             list.borrow()
                 .iter()
@@ -398,26 +398,38 @@ pub fn suggest(text: &str) {
     if typed.is_empty() {
         return close_suggestions();
     }
-    let mut found: Vec<(u8, String, String)> = Vec::new();
-    let history = state::with(|browser| browser.history.clone()).unwrap_or_default();
-    let bookmarks = bookmarks::all();
-    for (url, title) in history.iter().rev().chain(bookmarks.iter()) {
-        if found.iter().any(|(_, known, _)| known == url) {
-            continue;
+    // The matches of each rank, newest first; no more than can be shown are kept, so
+    // a short typed text matching thousands of bookmarks stays quick. The lists are
+    // read in place, not copied.
+    let mut found: [Vec<(String, String)>; 3] = Default::default();
+    let mut look = |url: &String, title: &String| {
+        if found.iter().flatten().any(|(known, _)| known == url) {
+            return;
         }
         if let Some(rank) = suggestion_rank(&typed, url, title) {
-            found.push((rank, url.clone(), title.clone()));
+            let same_rank = &mut found[usize::from(rank)];
+            if same_rank.len() < MAX_SUGGESTIONS {
+                same_rank.push((url.clone(), title.clone()));
+            }
         }
-    }
-    // A stable sort keeps the newest first within a rank.
-    found.sort_by_key(|(rank, _, _)| *rank);
-    found.truncate(MAX_SUGGESTIONS);
+    };
+    state::with(|browser| {
+        for (url, title) in browser.history.iter().rev() {
+            look(url, title);
+        }
+    });
+    bookmarks::read(|list| {
+        for (url, title) in list {
+            look(url, title);
+        }
+    });
+    let found: Vec<(String, String)> = found.into_iter().flatten().take(MAX_SUGGESTIONS).collect();
     if found.is_empty() {
         return close_suggestions();
     }
     let (keys, rows): (Vec<String>, Vec<panel::Row>) = found
         .into_iter()
-        .map(|(_, url, title)| {
+        .map(|(url, title)| {
             let shown = if title.is_empty() { &url } else { &title };
             let detail = site(&url);
             let row = row(shown, detail);
