@@ -1890,8 +1890,9 @@ struct Asking {
 }
 
 /// How often, and for how long after its last try, an accepted download may start
-/// again without asking: the engine resumes one that broke off up to five times, each
-/// as a new download.
+/// again without asking: the engine retries one that broke off up to five times, each
+/// as a new download from the start (tested: without this, a download cut off midway
+/// asked a second time).
 const RESUMES: u8 = 5;
 const RESUME_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
 

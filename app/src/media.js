@@ -1,7 +1,10 @@
 (() => {
   // Remembers which media actions the page handles (previous and next track, seeking),
   // so the picture-in-picture player can offer them and call them. Fermata asks through an
-  // event whose name is chosen anew every session, so pages never see the request.
+  // event whose name is chosen anew every session, so pages do not run into it by chance;
+  // a page that watches every event could still see it, but would learn only that it runs
+  // in Fermata, and could change only what its own player shows (its title, buttons and
+  // position), which it sets itself anyway.
   const session = navigator.mediaSession;
   if (!session || window !== window.top) return;
   const handlers = new Map();
