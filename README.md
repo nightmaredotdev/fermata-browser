@@ -1,11 +1,15 @@
-# Fermata
+<p align="center"><img src="app/icons/icon.svg" alt="" width="96" height="96"></p>
 
-[![Release](https://img.shields.io/github/v/release/nightmaredotdev/fermata-browser?include_prereleases&label=release)](https://github.com/nightmaredotdev/fermata-browser/releases)
-[![Verify](https://github.com/nightmaredotdev/fermata-browser/actions/workflows/ci.yml/badge.svg)](https://github.com/nightmaredotdev/fermata-browser/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/github/license/nightmaredotdev/fermata-browser)](LICENSE)
-![Windows 10 and 11, x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4)
+<h1 align="center">Fermata</h1>
 
-Fermata is a lightweight, private Windows browser built to use as little RAM as possible.
+<p align="center">A lightweight, private Windows browser built to use as little RAM as possible.</p>
+
+<p align="center">
+  <a href="https://github.com/nightmaredotdev/fermata-browser/releases"><img alt="Release" src="https://img.shields.io/github/v/release/nightmaredotdev/fermata-browser?include_prereleases&label=release"></a>
+  <a href="https://github.com/nightmaredotdev/fermata-browser/actions/workflows/ci.yml"><img alt="Verify" src="https://github.com/nightmaredotdev/fermata-browser/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/nightmaredotdev/fermata-browser"></a>
+  <img alt="Windows 10 and 11, x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4">
+</p>
 
 ## Launch Fermata
 
@@ -30,6 +34,8 @@ Double-click empty top-bar space (or press `Ctrl+T`) for a new tab and middle-cl
 For the lowest memory use, keep one live tab. An empty tab runs no web engine at all, and sleep timing, background pausing, and no page preloading are already fixed. Software rendering in the settings menu trades CPU for less memory.
 
 Found a bug? Open a GitHub Issue.
+
+Learn more: [what Fermata blocks and why](docs/PRIVACY.md) · [how much memory it uses](docs/RAM.md) · [every setting](docs/CUSTOMIZATION.md) · [every shortcut](docs/SHORTCUTS.md)
 
 ## Known limitations
 
