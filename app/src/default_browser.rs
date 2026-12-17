@@ -6,7 +6,7 @@
 //! "Remove from Windows" deletes every entry again.
 
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
     RRF_RT_REG_SZ,
@@ -64,23 +64,31 @@ fn get(key: &str) -> Option<String> {
 /// key's default value.
 pub fn registry_text(key: PCWSTR, name: PCWSTR) -> Option<String> {
     let mut buffer = vec![0u16; 1024];
-    let mut size = (buffer.len() * 2) as u32;
-    let result = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key,
-            name,
-            RRF_RT_REG_SZ,
-            None,
-            Some(buffer.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-    };
-    if result != ERROR_SUCCESS {
-        return None;
+    loop {
+        let mut size = (buffer.len() * 2) as u32;
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key,
+                name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buffer.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        // Longer than the buffer (a long proxy bypass list, say): read again into one
+        // of the size Windows gave, which also covers a value that grew meanwhile.
+        if result == ERROR_MORE_DATA && size as usize > buffer.len() * 2 {
+            buffer.resize(size as usize / 2 + 1, 0);
+            continue;
+        }
+        if result != ERROR_SUCCESS {
+            return None;
+        }
+        let length = (size as usize / 2).saturating_sub(1).min(buffer.len());
+        return String::from_utf16(&buffer[..length]).ok();
     }
-    let length = (size as usize / 2).saturating_sub(1).min(buffer.len());
-    String::from_utf16(&buffer[..length]).ok()
 }
 
 /// Whether Windows knows this copy of Fermata as a browser.
