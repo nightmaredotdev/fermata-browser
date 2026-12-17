@@ -23,6 +23,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use windows::Win32::Foundation::{E_POINTER, RECT};
 
 const SLEEP_AFTER: Duration = Duration::from_secs(60);
+/// How long a page counts as having sound after it went quiet: it is not frozen
+/// meanwhile, and the picture-in-picture player keeps its controls.
+pub const HEARD_FOR: Duration = Duration::from_secs(60);
 /// How many background pages over the live-tab limit may wait, frozen, for
 /// `SLEEP_AFTER` before sleeping; beyond that the oldest sleeps at once. Leaving a tab
 /// so does not close its page right away (what was being done there survives a quick
@@ -1153,9 +1156,9 @@ pub fn active_view() -> Option<(u64, View)> {
 const FREEZE_AFTER_MS: u32 = 10_000;
 
 /// Hidden live pages with nothing to do are suspended: their scripts and timers stop
-/// until they are shown. Pages that have played sound (whose sound controls in the
-/// strip run scripts in them), loading, in the picture-in-picture window or the link
-/// preview keep running.
+/// until they are shown. Pages playing or paused from the strip (whose sound controls
+/// run scripts in them), quiet for less than `HEARD_FOR`, loading, in the
+/// picture-in-picture window or the link preview keep running.
 fn arm_freeze() {
     window::set_timer(window::FREEZE_TIMER, FREEZE_AFTER_MS);
 }
@@ -1165,9 +1168,10 @@ pub fn freeze_timer() {
     use webview2_com::TrySuspendCompletedHandler;
     use windows::core::Interface;
     window::kill_timer(window::FREEZE_TIMER);
-    let views = state::with(|browser| {
+    let (views, quiet_soonest) = state::with(|browser| {
         let (pip, glance) = (browser.pip, browser.glance);
-        browser
+        let mut quiet_soonest = None::<Duration>;
+        let views = browser
             .tabs
             .iter_mut()
             .filter(|tab| {
@@ -1176,18 +1180,29 @@ pub fn freeze_timer() {
                     && !tab.frozen
                     && !tab.audible
                     && !tab.paused
-                    && tab.heard.is_none()
                     && pip != Some(tab.id)
                     && glance != Some(tab.id)
             })
             .filter_map(|tab| {
                 let view = tab.live_view()?;
+                // Quiet only lately: looked at again once it has been quiet long enough.
+                if let Some(left) = tab
+                    .heard
+                    .and_then(|heard| HEARD_FOR.checked_sub(heard.elapsed()))
+                {
+                    quiet_soonest = Some(quiet_soonest.map_or(left, |soonest| soonest.min(left)));
+                    return None;
+                }
                 tab.frozen = true;
                 Some((tab.id, view))
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (views, quiet_soonest)
     })
     .unwrap_or_default();
+    if let Some(left) = quiet_soonest {
+        window::set_timer(window::FREEZE_TIMER, left.as_millis() as u32 + 100);
+    }
     for (id, view) in views {
         let Ok(core) = view.core.cast::<ICoreWebView2_3>() else {
             continue;
@@ -1333,6 +1348,10 @@ fn sound_changed(id: u64, playing: bool) {
         privacy::prime_media(&view.core, id);
     }
     if changed {
+        // Gone quiet in the background: frozen once quiet for `HEARD_FOR`.
+        if !playing {
+            arm_freeze();
+        }
         arm_sleep_timer();
         toolbar::refresh();
     }

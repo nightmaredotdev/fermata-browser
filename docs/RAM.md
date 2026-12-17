@@ -96,8 +96,9 @@ example.com open, three minutes idle, Fermata's engine flags, a fresh profile:
 - Pause background media and CSS animations before hiding a page that stays live,
   and set it to the engine's low memory target until it is shown again.
 - Freeze (suspend) a hidden live page ten seconds after it was hidden or finished
-  loading, unless it has played sound, is loading, or is in the picture-in-picture
-  window or the link preview. Its scripts and timers stop until it is shown.
+  loading, unless it is playing or paused from the tab strip, went quiet less than a
+  minute ago, is loading, or is in the picture-in-picture window or the link preview.
+  Its scripts and timers stop until it is shown.
 - While the window is minimized and nothing plays, the engine and Fermata run in
   Windows' efficiency mode (EcoQoS): slower, more efficient cores and clock speeds.
   Windows applies it on Windows 11 and on laptops; on a Windows 10 desktop it does

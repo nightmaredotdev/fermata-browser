@@ -15,7 +15,6 @@ use crate::{
     state, toolbar, window,
 };
 use std::cell::{Cell, RefCell};
-use std::time::Duration;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -438,7 +437,7 @@ fn has_sound() -> bool {
         let tab = browser.tabs.iter().find(|tab| tab.id == id)?;
         let recent = tab
             .heard
-            .is_some_and(|heard| heard.elapsed() < Duration::from_secs(60));
+            .is_some_and(|heard| heard.elapsed() < browser::HEARD_FOR);
         Some(tab.audible || tab.paused || tab.muted || recent)
     })
     .flatten()
