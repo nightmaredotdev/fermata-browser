@@ -5,8 +5,39 @@
 use url::Url;
 
 const COMMON_TWO_LEVEL_SUFFIXES: &[&str] = &[
-    "co.uk", "org.uk", "ac.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "com.br", "com.cn",
-    "com.mx", "co.in", "co.za",
+    "co.uk",
+    "org.uk",
+    "ac.uk",
+    "com.au",
+    "net.au",
+    "org.au",
+    "co.nz",
+    "co.jp",
+    "com.br",
+    "com.cn",
+    "com.mx",
+    "co.in",
+    "co.za",
+    // Common hosts that give each user a subdomain of their own (`alice.github.io`): each
+    // subdomain is a site, so one is not kept signed in, allowed or forgotten with another.
+    // A short list, not the whole Public Suffix List (which would add about 100 KB): a less
+    // common shared host still counts as one site.
+    "github.io",
+    "gitlab.io",
+    "pages.dev",
+    "workers.dev",
+    "netlify.app",
+    "vercel.app",
+    "web.app",
+    "firebaseapp.com",
+    "blogspot.com",
+    "appspot.com",
+    "herokuapp.com",
+    "glitch.me",
+    "onrender.com",
+    "azurewebsites.net",
+    "neocities.org",
+    "cloudfront.net",
 ];
 
 /// The registrable part of a host (`static.example.co.uk` -> `example.co.uk`), as a
@@ -52,5 +83,16 @@ mod tests {
         assert_eq!(site_key("co.uk"), "co.uk");
         assert_eq!(site_key("www.example.com."), "example.com");
         assert_eq!(site_key("192.168.1.10"), "192.168.1.10");
+    }
+
+    #[test]
+    fn shared_hosts_give_each_subdomain_its_own_site() {
+        assert_eq!(site_key("alice.github.io"), "alice.github.io");
+        assert_eq!(site_key("www.alice.github.io"), "alice.github.io");
+        assert_ne!(site_key("alice.github.io"), site_key("bob.github.io"));
+        assert_eq!(site_key("github.io"), "github.io");
+        assert_eq!(site_key("project.pages.dev"), "project.pages.dev");
+        // Not a shared host: still one site.
+        assert_eq!(site_key("gist.github.com"), "github.com");
     }
 }

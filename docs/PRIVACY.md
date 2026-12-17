@@ -251,6 +251,12 @@ abandoned profiles are removed before a later session starts.
   preferences.json; answers given in isolated tabs are not remembered. The menu's
   **Site exceptions** lists every remembered answer, HTTPS exception, site kept
   signed in and site with blocking off; choosing one undoes it.
+- A site, for these answers, kept sign-ins and exceptions, is the address's registered
+  name (`mail.example.co.uk` counts as `example.co.uk`). On common hosts that give each
+  user a subdomain (`github.io`, `pages.dev`, `netlify.app`, `vercel.app`,
+  `blogspot.com` and a few more), each subdomain is a site of its own. Fermata carries a
+  short list of these, not the full Public Suffix List, so a less common shared host
+  still counts as one site.
   By default location, notifications, reading the clipboard, installed fonts,
   screen layout (several screens) and motion sensors are refused (the last three
   are mostly used to fingerprint); camera, microphone, files and several downloads
