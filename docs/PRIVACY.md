@@ -274,7 +274,9 @@ abandoned profiles are removed before a later session starts.
   menu's Copy, Copy link, Copy image link and Copy image. A script in a separate
   "isolated world", which pages cannot see or reach, cancels the engine's copy and
   keeps it for Fermata; Fermata reads images from what the page already loaded (no new
-  download) and decodes them with Windows' own image decoders. Copies the engine
+  download) and, once Copy image is chosen, decodes them with Windows' own image
+  decoders. An image larger than 40 megapixels is not copied (a toast says so), so one
+  copy cannot take hundreds of MB. Copies the engine
   still writes (a site's own copy button, a cut, an image Windows cannot decode such
   as SVG) are recorded by Windows at once, so Fermata takes them over: it deletes the
   entry and puts the copy back marked, within milliseconds; in those milliseconds

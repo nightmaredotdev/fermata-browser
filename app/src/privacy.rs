@@ -1393,12 +1393,14 @@ fn own_copy_items(
                         Some(content.as_bytes().to_vec())
                     }
                 });
-                let formats = image.as_deref().and_then(crate::clipboard::image_formats);
-                if let (Some(formats), Ok(item)) =
-                    (formats, unsafe { items.GetValueAtIndex(index) })
+                // Only its size is read now (from its header): it is decoded if "Copy
+                // image" is chosen, so opening the menu on an image costs nothing.
+                let size = image.as_deref().and_then(crate::clipboard::image_size);
+                if let (Some((width, height)), Some(image), Ok(item)) =
+                    (size, image, unsafe { items.GetValueAtIndex(index) })
                 {
                     replace_item(&items, index, &item, move || {
-                        crate::clipboard::write_formats(&formats)
+                        crate::clipboard::copy_image(&image, width, height)
                     });
                 }
                 let _ = unsafe { deferral.Complete() };

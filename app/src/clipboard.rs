@@ -147,24 +147,79 @@ fn html_format(fragment: &str) -> Vec<u8> {
     format!("{}{BEFORE}{fragment}{AFTER}", header(start)).into_bytes()
 }
 
-/// An image's clipboard formats: a bitmap (decoded by Windows' image decoders: PNG,
-/// JPEG, GIF, BMP, WebP and more), and the PNG itself if it is one, which keeps
-/// transparency. `None` if Windows cannot decode it.
-pub fn image_formats(image: &[u8]) -> Option<Formats> {
+/// The most pixels "Copy image" decodes: 40 megapixels, 160 MB as a bitmap. That covers
+/// 8K screenshots and nearly every photo; a larger image is not copied.
+pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+
+/// The size in bytes of a `width` x `height` image decoded at four bytes a pixel, or
+/// `None` if it is empty or over `MAX_IMAGE_PIXELS` (computed without overflow).
+fn decoded_size(width: u32, height: u32) -> Option<usize> {
+    let pixels = u64::from(width).checked_mul(u64::from(height))?;
+    if pixels == 0 || pixels > MAX_IMAGE_PIXELS {
+        return None;
+    }
+    usize::try_from(pixels.checked_mul(4)?).ok()
+}
+
+/// Windows' decoder for an image's first frame. The decoder reads `image` in place, so
+/// it must not outlive it.
+unsafe fn first_frame(
+    image: &[u8],
+) -> Option<(
+    windows::Win32::Graphics::Imaging::IWICImagingFactory,
+    windows::Win32::Graphics::Imaging::IWICBitmapFrameDecode,
+)> {
     use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory, IWICPalette,
-        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+        CLSID_WICImagingFactory, IWICImagingFactory, WICDecodeMetadataCacheOnDemand,
     };
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    let (width, height, pixels) = unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let stream = factory.CreateStream().ok()?;
-        stream.InitializeFromMemory(image).ok()?;
-        let decoder = factory
-            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
+    let factory: IWICImagingFactory =
+        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+    let stream = factory.CreateStream().ok()?;
+    stream.InitializeFromMemory(image).ok()?;
+    let decoder = factory
+        .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+        .ok()?;
+    let frame = decoder.GetFrame(0).ok()?;
+    Some((factory, frame))
+}
+
+/// An image's width and height, read from its header without decoding its pixels;
+/// `None` if Windows cannot decode it.
+pub fn image_size(image: &[u8]) -> Option<(u32, u32)> {
+    unsafe {
+        let (_, frame) = first_frame(image)?;
+        let (mut width, mut height) = (0, 0);
+        frame.GetSize(&mut width, &mut height).ok()?;
+        (width > 0 && height > 0).then_some((width, height))
+    }
+}
+
+/// The menu's "Copy image", decoded only now it is chosen. An image over
+/// `MAX_IMAGE_PIXELS` is not copied, and a toast says why.
+pub fn copy_image(image: &[u8], width: u32, height: u32) {
+    if decoded_size(width, height).is_none() {
+        return crate::toolbar::toast("Not copied: the image is larger than 40 megapixels.");
+    }
+    match image_formats(image) {
+        Some(formats) => write_formats(&formats),
+        None => crate::toolbar::toast("The image could not be copied."),
+    }
+}
+
+/// An image's clipboard formats: a bitmap (decoded by Windows' image decoders: PNG,
+/// JPEG, GIF, BMP, WebP and more), and the PNG itself if it is one, which keeps
+/// transparency. `None` if Windows cannot decode it, or it is over `MAX_IMAGE_PIXELS`.
+fn image_formats(image: &[u8]) -> Option<Formats> {
+    use windows::Win32::Graphics::Imaging::{
+        GUID_WICPixelFormat32bppBGRA, IWICPalette, WICBitmapDitherTypeNone,
+        WICBitmapPaletteTypeCustom,
+    };
+    // The bitmap's header, then its pixels, decoded straight into place: one buffer of
+    // the image's full size, not two.
+    const HEADER: usize = 40;
+    let (width, height, mut bitmap) = unsafe {
+        let (factory, frame) = first_frame(image)?;
         let converter = factory.CreateFormatConverter().ok()?;
         converter
             .Initialize(
@@ -178,28 +233,37 @@ pub fn image_formats(image: &[u8]) -> Option<Formats> {
             .ok()?;
         let (mut width, mut height) = (0, 0);
         converter.GetSize(&mut width, &mut height).ok()?;
-        // Past 16k pixels a side (1 GB) it is not worth holding.
-        if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
-            return None;
+        let size = decoded_size(width, height)?;
+        let mut bitmap = Vec::new();
+        bitmap.try_reserve_exact(HEADER.checked_add(size)?).ok()?;
+        // A device-independent bitmap's header.
+        for value in [HEADER as u32, width, height] {
+            bitmap.extend_from_slice(&value.to_le_bytes());
         }
-        let mut pixels = vec![0; width as usize * height as usize * 4];
+        bitmap.extend_from_slice(&1u16.to_le_bytes());
+        bitmap.extend_from_slice(&32u16.to_le_bytes());
+        bitmap.extend_from_slice(&0u32.to_le_bytes());
+        bitmap.extend_from_slice(&u32::try_from(size).ok()?.to_le_bytes());
+        bitmap.extend_from_slice(&[0; 16]);
+        bitmap.resize(HEADER + size, 0);
         converter
-            .CopyPixels(std::ptr::null(), width * 4, &mut pixels)
+            .CopyPixels(
+                std::ptr::null(),
+                width.checked_mul(4)?,
+                &mut bitmap[HEADER..],
+            )
             .ok()?;
-        (width, height, pixels)
+        (width, height, bitmap)
     };
-    // A device-independent bitmap: its header, then the rows from the bottom up.
-    let mut bitmap = Vec::with_capacity(40 + pixels.len());
-    for value in [40, width, height] {
-        bitmap.extend_from_slice(&value.to_le_bytes());
-    }
-    bitmap.extend_from_slice(&1u16.to_le_bytes());
-    bitmap.extend_from_slice(&32u16.to_le_bytes());
-    bitmap.extend_from_slice(&0u32.to_le_bytes());
-    bitmap.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
-    bitmap.extend_from_slice(&[0; 16]);
-    for row in pixels.chunks(width as usize * 4).rev() {
-        bitmap.extend_from_slice(row);
+    // The decoder gives the rows from the top down; a bitmap lists them from the bottom
+    // up, so they are swapped in place.
+    let row = width as usize * 4;
+    let rows = height as usize;
+    let pixels = &mut bitmap[HEADER..];
+    for top in 0..rows / 2 {
+        let bottom = rows - 1 - top;
+        let (upper, lower) = pixels.split_at_mut(bottom * row);
+        upper[top * row..(top + 1) * row].swap_with_slice(&mut lower[..row]);
     }
     const DIB: u32 = 8;
     let mut formats = vec![(DIB, bitmap)];
@@ -491,7 +555,47 @@ pub fn clear() {
 
 #[cfg(test)]
 mod tests {
-    use super::without_source_url;
+    use super::{decoded_size, image_formats, image_size, without_source_url};
+
+    #[test]
+    fn image_sizes_are_capped_without_overflow() {
+        assert_eq!(decoded_size(4, 3), Some(48));
+        assert_eq!(decoded_size(8_000, 5_000), Some(160_000_000));
+        assert_eq!(decoded_size(40_000_000, 1), Some(160_000_000));
+        assert_eq!(decoded_size(8_000, 5_001), None);
+        assert_eq!(decoded_size(0, 10), None);
+        assert_eq!(decoded_size(u32::MAX, u32::MAX), None);
+        assert_eq!(decoded_size(u32::MAX, 1), None);
+    }
+
+    #[test]
+    fn copied_images_are_bottom_up_bitmaps() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // A BMP file, 2 x 3 pixels, rows from the top down; every pixel of row r is r.
+        let mut file = b"BM".to_vec();
+        for value in [54 + 24u32, 0, 54, 40, 2] {
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        file.extend_from_slice(&(-3i32).to_le_bytes());
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&32u16.to_le_bytes());
+        for value in [0u32, 24, 0, 0, 0, 0] {
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        for row in 0..3u8 {
+            file.extend_from_slice(&[row, row, row, 255].repeat(2));
+        }
+        assert_eq!(image_size(&file), Some((2, 3)));
+        let formats = image_formats(&file).expect("decoded");
+        let bitmap = &formats[0].1;
+        assert_eq!(bitmap.len(), 40 + 24);
+        assert_eq!(&bitmap[8..12], &3u32.to_le_bytes());
+        // Bottom-up: the last row of the image comes first.
+        let rows: Vec<u8> = bitmap[40..].chunks(8).map(|row| row[0]).collect();
+        assert_eq!(rows, [2, 1, 0]);
+        assert!(bitmap[40..].chunks(8).all(|row| row[..3] == row[4..7]));
+    }
 
     #[test]
     fn html_copies_lose_the_page_address() {
