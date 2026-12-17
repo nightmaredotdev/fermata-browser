@@ -248,7 +248,8 @@ abandoned profiles are removed before a later session starts.
 - Permissions chosen in the settings menu ("Refuse without asking") are refused
   silently. For the others Fermata asks ("Allow meet.google.com to use your camera?",
   No by default) and remembers the answer for that site in `sitePermissions` in
-  preferences.json; answers given in isolated tabs are not remembered. The menu's
+  preferences.json. Isolated tabs always ask, as answers from ordinary tabs do not
+  carry over, and their answers are not remembered. The menu's
   **Site exceptions** lists every remembered answer, HTTPS exception, site kept
   signed in and site with blocking off; choosing one undoes it.
 - A site, for these answers, kept sign-ins and exceptions, is the address's registered

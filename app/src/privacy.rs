@@ -2368,14 +2368,16 @@ pub fn ask_permissions() {
                 .any(|tab| tab.id == request.tab && tab.jar.is_some())
         })
         .unwrap_or(true);
-        // Asked twice at once (two frames, say): the first answer counts for both.
+        // Asked twice at once (two frames, say): the first answer counts for both. Not
+        // in an isolated tab, whose answers are not remembered.
         let known = state::with(|browser| {
             browser
                 .config
                 .privacy
                 .permission_answer(&request.site, request.name)
         })
-        .flatten();
+        .flatten()
+        .filter(|_| !isolated);
         let allowed = known.unwrap_or_else(|| {
             let mut text = format!(
                 "Allow {} to {}?",
@@ -2869,7 +2871,8 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
         )?;
 
         // Permissions chosen in the settings menu are refused without asking. For the
-        // rest Fermata asks, and remembers the answer for the site (see `ask_permissions`).
+        // rest Fermata asks, and remembers the answer for the site (see `ask_permissions`);
+        // an isolated tab always asks, as answers from ordinary tabs do not carry over.
         core.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else {
@@ -2891,6 +2894,13 @@ pub fn harden(view: &View, tab: u64, background: COREWEBVIEW2_COLOR) -> windows:
                         .any(|refused| refused == name)
                     {
                         return Some(false);
+                    }
+                    let isolated = browser
+                        .tabs
+                        .iter()
+                        .any(|open| open.id == tab && open.jar.is_some());
+                    if isolated {
+                        return None;
                     }
                     privacy.permission_answer(&site, name)
                 })
