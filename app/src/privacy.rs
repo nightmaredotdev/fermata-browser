@@ -267,6 +267,8 @@ struct Upgrading {
     tab: u64,
     original: Url,
     navigation: Option<u64>,
+    /// When the upgraded navigation started: each gets its own `UPGRADE_WAIT_MS`.
+    started: Option<std::time::Instant>,
 }
 
 /// HTTPS first: a plain-HTTP page is loaded over HTTPS instead. Returns the address to
@@ -282,13 +284,19 @@ fn upgrade(tab: u64, url: &Url, redirected: bool) -> Option<Url> {
         plain_http(host);
         return None;
     }
+    // Entries of closed tabs go too, so the list holds at most one per open tab.
+    let open: Option<Vec<u64>> =
+        state::with(|browser| browser.tabs.iter().map(|tab| tab.id).collect());
     UPGRADING.with(|list| {
         let mut list = list.borrow_mut();
-        list.retain(|entry| entry.tab != tab);
+        list.retain(|entry| {
+            entry.tab != tab && open.as_ref().is_none_or(|open| open.contains(&entry.tab))
+        });
         list.push(Upgrading {
             tab,
             original: url.clone(),
             navigation: None,
+            started: None,
         });
     });
     Some(upgraded)
@@ -300,20 +308,32 @@ const UPGRADE_WAIT_MS: u32 = 3000;
 
 /// Notes the id of the navigation that loads an upgraded page.
 fn upgrade_started(tab: u64, url: &Url, navigation: u64) {
-    let started = UPGRADING.with(|list| {
+    let first = UPGRADING.with(|list| {
         let mut list = list.borrow_mut();
+        // Another upgrade already waiting has the timer set, for its earlier end.
+        let waiting = list.iter().any(|entry| entry.started.is_some());
         let entry = list.iter_mut().find(|entry| {
             entry.tab == tab
                 && entry.navigation.is_none()
                 && browser::https_upgrade(&entry.original).as_ref() == Some(url)
-        });
-        entry
-            .map(|entry| entry.navigation = Some(navigation))
-            .is_some()
+        })?;
+        entry.navigation = Some(navigation);
+        entry.started = Some(std::time::Instant::now());
+        Some(!waiting)
     });
-    if started {
+    if first == Some(true) {
         crate::window::set_timer(crate::window::UPGRADE_TIMER, UPGRADE_WAIT_MS);
     }
+}
+
+/// How long an upgrade started at `started` has left to wait (zero: it is due), or
+/// `None` if it has not started.
+fn upgrade_left(
+    started: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> Option<std::time::Duration> {
+    let wait = std::time::Duration::from_millis(UPGRADE_WAIT_MS.into());
+    started.map(|at| wait.saturating_sub(now.duration_since(at)))
 }
 
 /// The upgraded page started loading: HTTPS works for it.
@@ -325,15 +345,28 @@ fn upgrade_loading(tab: u64, navigation: u64) {
 }
 
 /// Upgraded pages that have not started loading in time load over plain HTTP.
+/// Each falls back once it has waited `UPGRADE_WAIT_MS` itself; the timer is then set
+/// for the next one still waiting.
 pub fn upgrade_timed_out() {
     crate::window::kill_timer(crate::window::UPGRADE_TIMER);
-    let late = UPGRADING.with(|list| {
+    let (late, next) = UPGRADING.with(|list| {
         let mut list = list.borrow_mut();
-        let (late, waiting): (Vec<_>, Vec<_>) =
-            list.drain(..).partition(|entry| entry.navigation.is_some());
+        let now = std::time::Instant::now();
+        let (late, waiting): (Vec<_>, Vec<_>) = list
+            .drain(..)
+            .partition(|entry| upgrade_left(entry.started, now).is_some_and(|left| left.is_zero()));
+        let next = waiting
+            .iter()
+            .filter_map(|entry| upgrade_left(entry.started, now))
+            .min();
         *list = waiting;
-        late
+        (late, next)
     });
+    if let Some(left) = next {
+        // At least 1 ms: a zero-length Windows timer would fire at once, over and over.
+        let left = u32::try_from(left.as_millis()).unwrap_or(UPGRADE_WAIT_MS);
+        crate::window::set_timer(crate::window::UPGRADE_TIMER, left.max(1));
+    }
     for entry in late {
         let view = state::with(|browser| {
             browser
@@ -3026,6 +3059,21 @@ pub fn apply_optional_protections(core: &ICoreWebView2, ad_tracker_blocking: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_upgrade_waits_its_own_time() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now() + Duration::from_secs(10);
+        let ago = |ms: u64| Some(now - Duration::from_millis(ms));
+        // Waited 3.5 s or exactly 3 s: due. Waited 1 s: 2 s left. Not started: no wait.
+        assert_eq!(upgrade_left(ago(3500), now), Some(Duration::ZERO));
+        assert_eq!(upgrade_left(ago(3000), now), Some(Duration::ZERO));
+        assert_eq!(
+            upgrade_left(ago(1000), now),
+            Some(Duration::from_millis(2000))
+        );
+        assert_eq!(upgrade_left(None, now), None);
+    }
 
     #[test]
     fn downloads_forget_where_they_came_from_before_the_rename() {
