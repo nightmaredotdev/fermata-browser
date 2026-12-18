@@ -26,9 +26,17 @@ thread_local! {
     static LEFT: RefCell<Vec<Saved>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The most a list may weigh: hundreds of tabs with long addresses stay well under
+/// 1 MB, so a larger file is not one Fermata wrote, and is not read into memory.
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The list a session folder left, if it has one.
 pub fn read(session: &Path) -> Option<String> {
-    fs::read_to_string(session.join(FILE))
+    let path = session.join(FILE);
+    if fs::metadata(&path).ok()?.len() > MAX_BYTES {
+        return None;
+    }
+    fs::read_to_string(path)
         .ok()
         .filter(|text| !text.trim().is_empty())
 }
@@ -127,7 +135,21 @@ pub fn write() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{parse, read, FILE, MAX_BYTES};
+
+    #[test]
+    fn oversized_lists_are_not_read() {
+        let folder = std::env::temp_dir().join(format!("fermata-recovery-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(FILE), "*https://example.com/\tExample\n").unwrap();
+        let normal = read(&folder);
+        std::fs::write(folder.join(FILE), vec![b' '; MAX_BYTES as usize + 1]).unwrap();
+        let oversized = read(&folder);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(normal.as_deref(), Some("*https://example.com/\tExample\n"));
+        assert_eq!(oversized, None);
+        assert_eq!(read(&folder), None);
+    }
 
     #[test]
     fn the_list_reads_back() {
