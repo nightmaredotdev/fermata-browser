@@ -17,7 +17,7 @@
 2. Extract the ZIP file.
 3. Double-click `Fermata.exe`.
 
-Fermata supports Windows 10 and Windows 11. It is a single portable exe that installs nothing. Microsoft WebView2 is normally already installed with Windows; if it is missing, Fermata says so when you open a page.
+Fermata supports Windows 10 and Windows 11. It is a single portable exe that installs nothing. Microsoft WebView2 is normally already installed with Windows; if it is missing or too old, Fermata says so when you open a page, and Windows Update brings it up to date.
 
 Fermata is currently unsigned beta software. Windows may show **Unknown publisher**; this does not mean it detected malware. Only use downloads from this repository and compare their SHA-256 checksum with the one on the release page. A trusted signature is planned for a future release.
 

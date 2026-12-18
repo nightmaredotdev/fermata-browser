@@ -1085,12 +1085,7 @@ fn request_view(id: u64, popup: Option<Popup>) {
             None => unsafe { environment.CreateCoreWebView2Controller(parent_of(id), &handler) },
         };
         if let Err(error) = created {
-            view_failed(
-                id,
-                token,
-                &format!("Could not create the tab view: {error}"),
-                &popup,
-            );
+            view_failed(id, token, &view_error("create", &error), &popup);
         }
     }));
 }
@@ -2011,6 +2006,17 @@ fn is_pending(id: u64, token: u64) -> bool {
     .unwrap_or(false)
 }
 
+/// What a tab says when its view could not be made (`doing`: "create" or "secure").
+/// A WebView2 too old for a feature Fermata needs lacks that feature's interface
+/// (`E_NOINTERFACE`), which only updating WebView2 fixes, so it says so.
+fn view_error(doing: &str, error: &windows::core::Error) -> String {
+    if error.code() == windows::Win32::Foundation::E_NOINTERFACE {
+        "WebView2 is too old: update it in Windows Update.".into()
+    } else {
+        format!("Could not {doing} the tab view: {error}")
+    }
+}
+
 fn view_failed(id: u64, token: u64, error: &str, popup: &PendingPopup) {
     finish_popup(popup, None);
     if is_pending(id, token) {
@@ -2021,6 +2027,11 @@ fn view_failed(id: u64, token: u64, error: &str, popup: &PendingPopup) {
             }
         });
         toolbar::toast(error);
+    }
+    // With its last view closed the engine exits; stopped on purpose, that is not taken
+    // for a crash, which would reopen the page, fail again, and loop.
+    if !has_views() {
+        engine::stop_now();
     }
     after_change();
 }
@@ -2039,14 +2050,7 @@ fn view_created(
     });
     let view = match view {
         Ok(view) => view,
-        Err(error) => {
-            return view_failed(
-                id,
-                token,
-                &format!("Could not create the tab view: {error}"),
-                popup,
-            )
-        }
+        Err(error) => return view_failed(id, token, &view_error("create", &error), popup),
     };
     if !is_pending(id, token) {
         // The tab was closed, put to sleep or emptied while its view was being made.
@@ -2058,8 +2062,7 @@ fn view_created(
     // A view without Fermata's protections is never used.
     if let Err(error) = privacy::harden(&view, id, toolbar::view_background()) {
         close_view(&view);
-        let message = format!("Could not secure the tab view: {error}");
-        return view_failed(id, token, &message, popup);
+        return view_failed(id, token, &view_error("secure", &error), popup);
     }
     let (url, zoom, muted) = state::with(|browser| {
         let tab = browser.tab(id)?;
@@ -3756,6 +3759,18 @@ mod tests {
         assert_eq!(
             upgrade("http://[2001:db8::1]/"),
             Some("https://[2001:db8::1]/".into())
+        );
+    }
+
+    #[test]
+    fn an_old_webview2_is_named_as_the_cause() {
+        use windows::Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE};
+        let old = view_error("secure", &E_NOINTERFACE.into());
+        assert!(old.starts_with("WebView2 is too old"), "{old}");
+        let other = view_error("create", &E_ACCESSDENIED.into());
+        assert!(
+            other.starts_with("Could not create the tab view: "),
+            "{other}"
         );
     }
 
