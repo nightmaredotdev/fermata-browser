@@ -228,7 +228,8 @@ pub fn read_uri(read: impl FnOnce(&mut PWSTR) -> windows::core::Result<()>) -> O
 
 /// Windows records in each downloaded file which page and site it came from (the
 /// `Zone.Identifier` stream). Only the zone stays, which Windows' "from the internet"
-/// warnings need; the addresses go.
+/// warnings need; the addresses go. Done on the `.part` file before it is renamed, and
+/// again on the renamed file in case the stream was written meanwhile.
 fn forget_download_origin(path: &str) {
     let stream = format!("{path}:Zone.Identifier");
     let Ok(text) = fs::read_to_string(&stream) else {
@@ -2288,6 +2289,9 @@ pub fn check_downloads() {
         };
         let mut saved_as = path.clone();
         if saved {
+            // Before the rename, so a file that cannot be renamed keeps no address
+            // either; the rename keeps the stream as it is now.
+            forget_download_origin(&part);
             match finish_part(&part, &path) {
                 Some(done) => {
                     forget_download_origin(&done);
@@ -3022,6 +3026,26 @@ pub fn apply_optional_protections(core: &ICoreWebView2, ad_tracker_blocking: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_forget_where_they_came_from_before_the_rename() {
+        let folder = std::env::temp_dir().join(format!("fermata-origin-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let part = folder.join("file.bin.part").to_str().unwrap().to_owned();
+        fs::write(&part, b"data").unwrap();
+        fs::write(
+            format!("{part}:Zone.Identifier"),
+            "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://a.example/page\r\nHostUrl=https://a.example/file.bin\r\n",
+        )
+        .unwrap();
+        forget_download_origin(&part);
+        // The rename (which may fail in Fermata) keeps the stream as it already is.
+        let done = folder.join("file.bin");
+        fs::rename(&part, &done).unwrap();
+        let stream = fs::read_to_string(format!("{}:Zone.Identifier", done.display()));
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(stream.unwrap(), "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
 
     #[test]
     fn sites_see_edge_without_the_webview2_brand() {
