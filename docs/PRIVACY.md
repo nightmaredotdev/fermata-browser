@@ -59,7 +59,7 @@ abandoned profiles are removed before a later session starts.
 - WebView2 crash dumps stay on the PC instead of being uploaded to Microsoft.
 - WebView2 does not contact Microsoft on start: its experiment service
   (`config.edge.skype.com`) and component updater (`edge.microsoft.com`) are off, and
-  SmartScreen lookups too. Built-in components such as the tracking prevention lists
+  SmartScreen lookups too (see Limits). Built-in components such as the tracking prevention lists
   ship with WebView2 and update with it. Measured: opening a page contacts only that
   page's servers (and the DNS resolver below).
 - "Play DRM-protected media (Widevine)" (Pages) is off by default, as in LibreWolf:
@@ -323,6 +323,15 @@ UTC. Language is always US English. Test sites
 such as EFF's Cover Your Tracks will call Fermata's fingerprint (nearly) unique, as
 they do for almost every ordinary browser; its graphics-card values give the most
 away.
+
+Microsoft Defender SmartScreen is off in the engine. On, it checks the pages and
+downloads a user opens with Microsoft's service, the kind of contact with a third
+party Fermata exists to avoid, so Fermata shows no SmartScreen warning for a phishing
+or malware site. What remains: with "Block ads" on, uBlock Origin Lite's badware and
+malware-site lists block known bad sites, on the PC, without asking anyone; every
+download asks first, with "No" the default for programs; and every download is marked
+as coming from the internet, so Windows' own SmartScreen and Microsoft Defender still
+check a downloaded program when it is opened, if they are on in Windows Security.
 
 Third-party cookie blocking is Chromium's own; third-party storage is already
 partitioned per site by WebView2. It is not a claim that every future storage
