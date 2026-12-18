@@ -85,8 +85,9 @@ In its `settings.yml`, for privacy:
   engine.
 - Turn the image proxy on and favicon lookups off.
 
-Typed home-network addresses (private IPs such as `192.168.1.50:8080`, `localhost`,
-and `.local` names) open over `http://`; everything else opens over `https://`.
+Typed home-network addresses (private IPs such as `192.168.1.50:8080` or
+`[fd00::5]:3000`, `localhost`, `[::1]`, link-local addresses and `.local` names) open
+over `http://`; everything else opens over `https://`.
 
 ## Storage and safety
 

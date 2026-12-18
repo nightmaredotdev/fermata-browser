@@ -88,7 +88,7 @@ abandoned profiles are removed before a later session starts.
 - HTTPS first: a plain-HTTP address is loaded over HTTPS. If that fails, or the page
   has not started loading within 3 seconds, it loads over HTTP and a notice says the
   site is not encrypted; that host then stays on HTTP until Fermata closes. Home-network
-  addresses (`localhost`, private IPs, `.local`) and addresses with their own port are
+  addresses (`localhost`, private and link-local IPv4 and IPv6, `.local`) and addresses with their own port are
   left alone. An address typed without `https://` goes the same way. With strict
   HTTPS (a setting, on by default) a site without HTTPS is refused instead of
   loading unencrypted; the menu then offers **Allow {host} without HTTPS**, which

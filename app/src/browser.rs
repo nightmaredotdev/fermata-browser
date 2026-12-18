@@ -3560,16 +3560,26 @@ pub fn https_upgrade(url: &Url) -> Option<Url> {
     Some(upgraded)
 }
 
-/// Private IPv4 addresses, loopback and `.local` names are home-network hosts,
-/// which rarely serve HTTPS, so they open over plain HTTP.
+/// Private, loopback and link-local addresses (IPv4 and IPv6) and `.local` names are
+/// home-network hosts, which rarely serve HTTPS, so they open over plain HTTP.
 pub(crate) fn is_local_host(value: &str) -> bool {
     let host = value.split(['/', '?', '#']).next().unwrap_or_default();
+    // An IPv6 address comes in brackets (`[::1]:8080`): its own colons are not a port.
+    // Read by the URL parser's own IPv6 reader, which the exe has anyway.
+    if host.starts_with('[') {
+        let bracketed = host.split_inclusive(']').next().unwrap_or_default();
+        return matches!(
+            url::Host::parse(bracketed),
+            Ok(url::Host::Ipv6(ip))
+                if ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        );
+    }
     let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
     host == "localhost"
         || host.ends_with(".local")
         || host
             .parse::<std::net::Ipv4Addr>()
-            .is_ok_and(|ip| ip.is_private() || ip.is_loopback())
+            .is_ok_and(|ip| ip.is_private() || ip.is_loopback() || ip.is_link_local())
 }
 
 pub fn normalize_input(input: &str, search_template: &str) -> Result<String, String> {
@@ -3594,7 +3604,7 @@ pub fn normalize_input(input: &str, search_template: &str) -> Result<String, Str
     }
 
     let is_host = !value.chars().any(char::is_whitespace)
-        && (value.contains('.') || value.starts_with("localhost"));
+        && (value.contains('.') || value.starts_with("localhost") || value.starts_with('['));
     if is_host {
         // Plain HTTP here, but it is never sent: the page loads over HTTPS first (see
         // `privacy::upgrade`), and falls back to HTTP, or with strict HTTPS is refused,
@@ -3738,6 +3748,44 @@ mod tests {
         assert_eq!(upgrade("http://localhost:8080/search?q=a"), None);
         assert_eq!(upgrade("http://192.168.1.1/"), None);
         assert_eq!(upgrade("http://example.com:8000/"), None);
+        assert_eq!(upgrade("http://[::1]/"), None);
+        assert_eq!(upgrade("http://[fd12:3456::1]/"), None);
+        assert_eq!(upgrade("http://[fe80::1]/"), None);
+        assert_eq!(upgrade("http://169.254.1.1/"), None);
+        // Public IPv6 still goes over HTTPS first.
+        assert_eq!(
+            upgrade("http://[2001:db8::1]/"),
+            Some("https://[2001:db8::1]/".into())
+        );
+    }
+
+    #[test]
+    fn local_hosts_cover_ipv6_and_link_local() {
+        for local in [
+            "localhost",
+            "nas.local",
+            "192.168.1.50:8080",
+            "10.0.0.2/admin",
+            "127.0.0.1",
+            "169.254.10.20",
+            "[::1]",
+            "[::1]:8080",
+            "[fd00::5]:3000/path",
+            "[fe80::1]",
+        ] {
+            assert!(is_local_host(local), "{local}");
+        }
+        for public in [
+            "example.com",
+            "8.8.8.8",
+            "[2001:db8::1]",
+            "[2606:4700::1111]:443",
+            "[::ffff:8.8.8.8]",
+            "[not an address]",
+            "[",
+        ] {
+            assert!(!is_local_host(public), "{public}");
+        }
     }
 
     #[test]
@@ -3819,6 +3867,8 @@ mod tests {
             ("nas.local", "http://nas.local/"),
             ("localhost:8080", "http://localhost:8080/"),
             ("8.8.8.8", "http://8.8.8.8/"),
+            ("[::1]:8080", "http://[::1]:8080/"),
+            ("[fd00::5]/admin", "http://[fd00::5]/admin"),
         ] {
             assert_eq!(normalize_input(input, SEARCH).unwrap(), expected);
         }
