@@ -181,7 +181,7 @@ fn advance(request: &mut Request) -> Result<bool, String> {
             _ => "KeePassXC did not answer.".into(),
         });
     }
-    read(request)?;
+    read(request.pipe, &mut request.received)?;
     let Some(reply) = take_message(&mut request.received) else {
         return Ok(false);
     };
@@ -502,21 +502,29 @@ fn write(request: &Request, message: &Value) -> bool {
     ok && written as usize == bytes.len()
 }
 
-/// Reads whatever is waiting, without blocking.
-fn read(request: &mut Request) -> Result<(), String> {
+/// The most read from the pipe at a time, and the most a reply may add up to: real
+/// replies, even with many logins, are a few KB, so anything near this is not KeePassXC
+/// answering and is refused rather than held.
+const READ_AT_ONCE: u32 = 64 * 1024;
+const MAX_REPLY: usize = 4 * 1024 * 1024;
+
+/// Adds whatever is waiting on the pipe to `received`, without blocking.
+fn read(pipe: HANDLE, received: &mut Vec<u8>) -> Result<(), String> {
     let mut waiting = 0u32;
-    unsafe { PeekNamedPipe(request.pipe, None, 0, None, Some(&mut waiting), None) }
+    unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut waiting), None) }
         .map_err(|_| "Lost the connection to KeePassXC.")?;
     if waiting == 0 {
         return Ok(());
     }
-    let mut buffer = vec![0u8; waiting as usize];
+    let mut buffer = vec![0u8; waiting.min(READ_AT_ONCE) as usize];
     let mut count = 0;
-    unsafe { ReadFile(request.pipe, Some(&mut buffer), Some(&mut count), None) }
+    unsafe { ReadFile(pipe, Some(&mut buffer), Some(&mut count), None) }
         .map_err(|_| "Lost the connection to KeePassXC.")?;
-    request
-        .received
-        .extend_from_slice(&buffer[..count as usize]);
+    if received.len() + count as usize > MAX_REPLY {
+        received.clear();
+        return Err("KeePassXC's reply was too large.".into());
+    }
+    received.extend_from_slice(&buffer[..count as usize]);
     Ok(())
 }
 
@@ -618,7 +626,13 @@ fn load_pairing() -> Option<Pairing> {
 fn save_pairing(pairing: &Pairing) {
     let plain = json!({ "id": pairing.id, "key": pairing.key }).to_string();
     if let Some(sealed) = dpapi(plain.as_bytes(), true) {
-        let _ = std::fs::write(pairing_path(), sealed);
+        // Written beside it, then swapped in: a crash while writing cannot leave half a
+        // pairing behind.
+        let path = pairing_path();
+        let temporary = path.with_extension("tmp");
+        if std::fs::write(&temporary, sealed).is_ok() {
+            let _ = std::fs::rename(&temporary, &path);
+        }
     }
 }
 
@@ -669,6 +683,41 @@ pub(crate) fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipe_replies_are_read_in_bounded_pieces() {
+        use windows::Win32::System::Pipes::CreatePipe;
+        let (mut reader, mut writer) = (HANDLE::default(), HANDLE::default());
+        unsafe { CreatePipe(&mut reader, &mut writer, None, 1024 * 1024) }.unwrap();
+        let send = |bytes: &[u8]| {
+            let mut written = 0;
+            unsafe { WriteFile(writer, Some(bytes), Some(&mut written), None) }.unwrap();
+            assert_eq!(written as usize, bytes.len());
+        };
+        // A normal reply arrives whole.
+        let mut received = Vec::new();
+        send(br#"{"action":"test"}"#);
+        read(reader, &mut received).unwrap();
+        assert_eq!(received, br#"{"action":"test"}"#);
+        // 200 KB waiting is taken 64 KB at a time.
+        received.clear();
+        send(&vec![b' '; 200 * 1024]);
+        read(reader, &mut received).unwrap();
+        assert_eq!(received.len(), 64 * 1024);
+        while received.len() < 200 * 1024 {
+            read(reader, &mut received).unwrap();
+        }
+        assert_eq!(received.len(), 200 * 1024);
+        // Past the limit, the reply is dropped and refused.
+        received = vec![b' '; MAX_REPLY - 10];
+        send(&[b' '; 20]);
+        assert!(read(reader, &mut received).is_err());
+        assert!(received.is_empty());
+        unsafe {
+            let _ = CloseHandle(reader);
+            let _ = CloseHandle(writer);
+        }
+    }
 
     #[test]
     fn base64_matches_rfc_4648() {
