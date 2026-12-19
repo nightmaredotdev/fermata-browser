@@ -62,3 +62,5 @@ Still was offered to Windows as a browser, offers Fermata in its place.
 Fermata began as a fork of [Still](https://github.com/alban260112/still-browser) by its
 original authors, released under the MIT license and credited in `LICENSE`. It has
 since been rewritten and is developed separately; please report Fermata issues here.
+The licenses of the libraries inside `Fermata.exe` are in `THIRD-PARTY-NOTICES.txt`,
+in this repository and in each release ZIP.

@@ -38,3 +38,6 @@ jobs:
       - name: Build the size-optimized exe
         working-directory: app
         run: cargo build --release --locked --config ../.cargo/small.toml
+      # The release ZIP carries this file; a changed dependency must update it.
+      - name: Check the third-party notices are current
+        run: python scripts/third_party_notices.py --check

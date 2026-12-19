@@ -134,7 +134,13 @@ Fermata is Windows-only.
 ## Releases
 
 A release is a GitHub pre-release holding `Fermata-<version>-Windows-x64-portable.zip`
-(just `Fermata.exe`), with the notes and both SHA-256 checksums on the release page.
+(`Fermata.exe` and `THIRD-PARTY-NOTICES.txt`), with the notes and both SHA-256
+checksums on the release page.
+
+`THIRD-PARTY-NOTICES.txt` holds the licenses of everything inside the exe: Fermata's
+own, Microsoft's WebView2 loader (statically linked) and each Rust crate compiled in.
+`python scripts/third_party_notices.py` writes it from `cargo tree`; CI fails if a
+dependency changed without it being written again.
 
 Fermata is not signed yet, so Windows shows **Unknown publisher**. Signing needs a
 trusted code-signing certificate (or a cloud signing service); the key never goes in
