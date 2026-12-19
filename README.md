@@ -13,7 +13,7 @@
 
 ## Launch Fermata
 
-1. Download `Fermata-1.0.0-beta.16-Windows-x64-portable.zip` from the official GitHub release.
+1. Download `Fermata-1.0.0-beta.17-Windows-x64-portable.zip` from the official GitHub release.
 2. Extract the ZIP file.
 3. Double-click `Fermata.exe`.
 
