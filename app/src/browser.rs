@@ -35,19 +35,6 @@ const PRESSURE_CHECK_EVERY: Duration = Duration::from_secs(15);
 const MAX_CLOSED: usize = 10;
 const PAUSE_MEDIA_SCRIPT: &str =
     r#"document.querySelectorAll('audio,video').forEach((media) => media.pause());"#;
-const PAUSE_ANIMATIONS_SCRIPT: &str = r#"
-(() => {
-  let style = document.getElementById('__fermata_background_pause');
-  if (!style) {
-    style = document.createElement('style');
-    style.id = '__fermata_background_pause';
-    style.textContent = '*,*::before,*::after{animation-play-state:paused!important;transition:none!important}';
-    document.documentElement.append(style);
-  }
-})();
-"#;
-const RESUME_ANIMATIONS_SCRIPT: &str =
-    r#"document.getElementById('__fermata_background_pause')?.remove();"#;
 
 /// What the toolbar, keyboard shortcuts and pages can ask for.
 pub enum Action {
@@ -2205,12 +2192,12 @@ fn sync_views() {
             if show {
                 set_memory_target(&view, false);
                 let _ = view.controller.SetIsVisible(true);
-                privacy::run_script(&view.core, RESUME_ANIMATIONS_SCRIPT);
             } else {
+                // CSS animations need no pausing: the page style already ends them
+                // at once (see `PAGE_STYLE`).
                 if !playing {
                     privacy::run_script(&view.core, PAUSE_MEDIA_SCRIPT);
                 }
-                privacy::run_script(&view.core, PAUSE_ANIMATIONS_SCRIPT);
                 let _ = view.controller.SetIsVisible(false);
                 set_memory_target(&view, true);
                 privacy::check_hidden(&view.core, id);

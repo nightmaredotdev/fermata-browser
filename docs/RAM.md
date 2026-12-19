@@ -93,7 +93,8 @@ example.com open, three minutes idle, Fermata's engine flags, a fresh profile:
   click or press a key first. Not near either end, nor for a live stream.
 - Unload an inactive tab when Windows reports at least 85% memory load or 1 GB or
   less available memory.
-- Pause background media and CSS animations before hiding a page that stays live,
+- Pause background media before hiding a page that stays live (CSS animations
+  already end at once, see webpage motion in CUSTOMIZATION.md),
   and set it to the engine's low memory target until it is shown again.
 - Freeze (suspend) a hidden live page ten seconds after it was hidden or finished
   loading, unless it is playing or paused from the tab strip, went quiet less than a
