@@ -163,7 +163,7 @@ fn run() -> Result<(), String> {
     let config_dir = settings_folder(&app_data);
     let updated_tabs = update::after_start(&config_dir);
     default_browser::rename_entries();
-    let config = customization::load_or_create(&config_dir)?;
+    let (config, set_aside) = customization::load_or_create(&config_dir)?;
     let (session_dir, session_lock, left) = privacy::create_session_directory()?;
     state::init(state::Browser::new(
         session_dir,
@@ -192,6 +192,10 @@ fn run() -> Result<(), String> {
     match updated_tabs {
         Some(tabs) => recovery::reopen(&tabs),
         None => recovery::offer(left),
+    }
+    if set_aside {
+        // The old file is kept as `customization::SET_ASIDE` (see CUSTOMIZATION.md).
+        toolbar::toast("Settings were unreadable, so they were reset.");
     }
     window::run_loop();
     clean_up();

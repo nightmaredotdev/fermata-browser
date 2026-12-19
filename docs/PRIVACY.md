@@ -301,8 +301,8 @@ abandoned profiles are removed before a later session starts.
   off, since DevTools settings are kept between sessions.
 - Only HTTP, HTTPS, and the blank document WebView2 starts popups with may navigate.
 - No Fermata telemetry service or analytics dependency.
-- Visual preferences are data, not executable code. They cannot disable
-  clear-on-close, enable history/password storage, or enable telemetry.
+- Preferences are data, not code. No setting keeps the session, history or passwords,
+  or sends telemetry: Fermata has none of those to switch on.
 
 ## Limits
 

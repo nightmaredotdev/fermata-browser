@@ -334,10 +334,6 @@ pub struct PrivacyDeclaration {
     /// Cookie banners refused (`consent.js`) and, with ads blocked, hidden by Lite's
     /// cookie-notice list.
     pub hide_cookie_banners: bool,
-    pub clear_on_close: bool,
-    pub save_history: bool,
-    pub save_passwords: bool,
-    pub telemetry: bool,
     /// DNS lookups go encrypted to Quad9 instead of the network's resolver. Applies
     /// from the next start.
     pub encrypted_dns: bool,
@@ -401,10 +397,6 @@ impl Default for PrivacyDeclaration {
             aggressive_ad_tracker_blocking: true,
             block_trackers: true,
             hide_cookie_banners: true,
-            clear_on_close: true,
-            save_history: false,
-            save_passwords: false,
-            telemetry: false,
             encrypted_dns: true,
             forget_closed_sites: true,
             strict_https: true,
@@ -500,10 +492,12 @@ impl CustomizationConfig {
                             "hideCookieBanners",
                             Slot::Switch(&mut privacy.hide_cookie_banners),
                         ),
-                        ("clearOnClose", Slot::Switch(&mut privacy.clear_on_close)),
-                        ("saveHistory", Slot::Switch(&mut privacy.save_history)),
-                        ("savePasswords", Slot::Switch(&mut privacy.save_passwords)),
-                        ("telemetry", Slot::Switch(&mut privacy.telemetry)),
+                        // Fixed rules once written out; Fermata has no history,
+                        // password store or telemetry to switch on.
+                        ("clearOnClose", Slot::Gone),
+                        ("saveHistory", Slot::Gone),
+                        ("savePasswords", Slot::Gone),
+                        ("telemetry", Slot::Gone),
                         ("encryptedDns", Slot::Switch(&mut privacy.encrypted_dns)),
                         (
                             "forgetClosedSites",
@@ -649,26 +643,44 @@ pub fn preferences_path(config_dir: &Path) -> PathBuf {
     config_dir.join("preferences.json")
 }
 
-pub fn load_or_create(config_dir: &Path) -> Result<CustomizationConfig, String> {
-    fs::create_dir_all(config_dir)
-        .map_err(|error| format!("Could not create the preferences directory: {error}"))?;
+/// Where preferences that could not be used are kept, for the user to look at.
+pub const SET_ASIDE: &str = "preferences.json.bad";
 
+/// The preferences at start, made with the defaults on the first one. A file that is
+/// not valid preferences (cut off, or edited by hand) does not keep Fermata from
+/// starting: it is moved to `SET_ASIDE` and the defaults are used instead. The flag
+/// says whether that happened, so the user can be told.
+pub fn load_or_create(config_dir: &Path) -> Result<(CustomizationConfig, bool), String> {
     let path = preferences_path(config_dir);
-    if !path.exists() {
-        let config = CustomizationConfig::default();
-        write_preferences(config_dir, &config)?;
-        return Ok(config);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let config = CustomizationConfig::default();
+            write_preferences(config_dir, &config)?;
+            return Ok((config, false));
+        }
+        Err(error) => return Err(format!("Could not read the preferences: {error}")),
+    };
+    let read = String::from_utf8(bytes)
+        .map_err(|_| "it is not text".to_owned())
+        .and_then(|text| CustomizationConfig::from_json(&text))
+        .and_then(|config| validate(&config).map(|()| config));
+    match read {
+        Ok(mut config) => {
+            if move_self_hosted_search(&mut config) {
+                write_preferences(config_dir, &config)?;
+            }
+            Ok((config, false))
+        }
+        Err(_) => {
+            // Moved, not deleted, and before the defaults are written over it.
+            fs::rename(&path, config_dir.join(SET_ASIDE))
+                .map_err(|error| format!("Could not set the broken preferences aside: {error}"))?;
+            let config = CustomizationConfig::default();
+            write_preferences(config_dir, &config)?;
+            Ok((config, true))
+        }
     }
-
-    let source = fs::read_to_string(&path)
-        .map_err(|error| format!("Could not read visual preferences: {error}"))?;
-    let mut config = CustomizationConfig::from_json(&source)
-        .map_err(|error| format!("The visual preferences file is invalid: {error}"))?;
-    validate(&config)?;
-    if move_self_hosted_search(&mut config) {
-        write_preferences(config_dir, &config)?;
-    }
-    Ok(config)
 }
 
 pub fn save(config_dir: &Path, config: CustomizationConfig) -> Result<CustomizationConfig, String> {
@@ -677,11 +689,14 @@ pub fn save(config_dir: &Path, config: CustomizationConfig) -> Result<Customizat
     Ok(config)
 }
 
+/// Written beside the file, then moved over it: a crash or power cut while saving
+/// leaves the previous preferences whole, never half a file.
 fn write_preferences(config_dir: &Path, config: &CustomizationConfig) -> Result<(), String> {
+    let next = config_dir.join("preferences.tmp");
     fs::create_dir_all(config_dir)
-        .map_err(|error| format!("Could not create the preferences directory: {error}"))?;
-    fs::write(preferences_path(config_dir), config.to_json())
-        .map_err(|error| format!("Could not save visual preferences: {error}"))
+        .and_then(|()| fs::write(&next, config.to_json()))
+        .and_then(|()| fs::rename(&next, preferences_path(config_dir)))
+        .map_err(|error| format!("Could not save the preferences: {error}"))
 }
 
 /// One remembered permission answer, "site permission allow|refuse": site, permission
@@ -799,32 +814,15 @@ fn validate(config: &CustomizationConfig) -> Result<(), String> {
     if !(1..=12).contains(&config.performance.max_live_tabs) {
         return Err("The live tab limit must be between 1 and 12.".into());
     }
-    for shortcut in [
-        &config.shortcuts.focus_address,
-        &config.shortcuts.new_tab,
-        &config.shortcuts.close_tab,
-        &config.shortcuts.next_tab,
-        &config.shortcuts.previous_tab,
-        &config.shortcuts.reopen_tab,
-        &config.shortcuts.customize,
-        &config.shortcuts.fill_login,
-        &config.shortcuts.dev_tools,
-    ] {
-        if shortcut.is_empty() || shortcut.len() > 32 || shortcut.chars().any(char::is_control) {
-            return Err("Keyboard shortcuts must be short, printable strings.".into());
-        }
-    }
-
-    let privacy = &config.privacy;
-    if !privacy.clear_on_close
-        || privacy.save_history
-        || privacy.save_passwords
-        || privacy.telemetry
+    // Each shortcut is a key name such as "Ctrl+Shift+T"; an empty one does nothing.
+    let usable = |keys: &str| keys.len() <= 32 && !keys.contains(char::is_control);
+    if let Some((name, _)) = config
+        .shortcuts
+        .actions()
+        .into_iter()
+        .find(|(_, keys)| !usable(keys))
     {
-        return Err(
-            "Clear-on-close, no history, no password saving, and no telemetry are immutable."
-                .into(),
-        );
+        return Err(format!("The shortcut {name} must be a short key name."));
     }
     Ok(())
 }
@@ -859,21 +857,71 @@ mod tests {
     }
 
     #[test]
-    fn low_ram_defaults_are_valid() {
-        let config = CustomizationConfig::default();
-        validate(&config).expect("defaults should be valid");
-        assert_eq!(config.performance.max_live_tabs, 1);
-        assert!(
-            !config.performance.software_rendering,
-            "the GPU is on by default"
-        );
+    fn the_defaults_pass_their_own_checks() {
+        let defaults = CustomizationConfig::default();
+        assert_eq!(validate(&defaults), Ok(()));
+        // One live tab and the graphics card on: the lightest setup that still draws well.
+        assert_eq!(defaults.performance.max_live_tabs, 1);
+        assert!(!defaults.performance.software_rendering);
     }
 
     #[test]
-    fn core_privacy_rules_cannot_be_weakened() {
+    fn the_old_fixed_rules_are_read_and_ignored() {
+        let old = r#"{"privacy":{"clearOnClose":false,"saveHistory":true,"savePasswords":true,"telemetry":true}}"#;
+        let saved = CustomizationConfig::from_json(old).unwrap().to_json();
+        for gone in ["clearOnClose", "saveHistory", "savePasswords", "telemetry"] {
+            assert!(!saved.contains(gone), "{gone} was written back");
+        }
+    }
+
+    #[test]
+    fn shortcuts_must_be_short_key_names() {
         let mut config = CustomizationConfig::default();
-        config.privacy.telemetry = true;
-        assert!(validate(&config).unwrap_err().contains("immutable"));
+        config.shortcuts.new_tab = "Ctrl+\n".into();
+        assert!(validate(&config).unwrap_err().contains("newTab"));
+        config.shortcuts.new_tab = "Ctrl+".repeat(7);
+        assert!(validate(&config).is_err());
+        config.shortcuts.new_tab = String::new();
+        assert_eq!(validate(&config), Ok(()));
+        config.shortcuts.new_tab = "Ctrl+Alt+Shift+N".into();
+        assert_eq!(validate(&config), Ok(()));
+    }
+
+    #[test]
+    fn broken_preferences_are_set_aside_not_fatal() {
+        let folder = std::env::temp_dir().join(format!("fermata-prefs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        // None yet: the defaults are written.
+        let (first, broken) = load_or_create(&folder).unwrap();
+        assert!(!broken);
+        assert_eq!(first.performance.max_live_tabs, 1);
+        assert!(preferences_path(&folder).exists());
+        // A saved change reads back, and no temporary file is left.
+        let mut changed = first.clone();
+        changed.performance.max_live_tabs = 3;
+        save(&folder, changed).unwrap();
+        assert_eq!(
+            load_or_create(&folder).unwrap().0.performance.max_live_tabs,
+            3
+        );
+        assert!(!folder.join("preferences.tmp").exists());
+        // Cut off, not text, or out of range: kept aside, and the defaults used.
+        for bad in [
+            &b"{\"performance\":{\"maxLiv"[..],
+            b"\xff\xfe{}",
+            b"{\"performance\":{\"maxLiveTabs\":40}}",
+        ] {
+            fs::write(preferences_path(&folder), bad).unwrap();
+            let (config, broken) = load_or_create(&folder).unwrap();
+            assert!(broken);
+            assert_eq!(config.performance.max_live_tabs, 1);
+            assert_eq!(fs::read(folder.join(SET_ASIDE)).unwrap(), bad);
+            assert!(
+                !load_or_create(&folder).unwrap().1,
+                "the defaults were not saved"
+            );
+        }
+        let _ = fs::remove_dir_all(&folder);
     }
 
     #[test]

@@ -91,6 +91,11 @@ over `http://`; everything else opens over `https://`.
 
 ## Storage and safety
 
-The settings menu exists only while it is open. Preferences are validated by Rust and stored as a small internal `preferences.json` file.
+The settings menu exists only while it is open. Preferences are checked when read and
+stored as a small `preferences.json` file, saved beside it first and then moved over
+it, so a crash while saving leaves the previous settings whole. If the file cannot be
+used (cut off, or edited into something that is not valid), Fermata still starts: it
+keeps the file as `preferences.json.bad`, starts with the default settings and says so.
 
-Core rules—clear data on close, no history, no password saving, and no telemetry—cannot be disabled by any visual control or modified preferences file.
+Fermata has no history, password store or telemetry, so there is nothing for a setting
+or an edited preferences file to switch on; the session is always cleared on close.
